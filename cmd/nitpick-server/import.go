@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/gofrs/flock"
+
+	"github.com/nitpick-oss/nitpick/internal/database"
+	"github.com/nitpick-oss/nitpick/internal/insights"
+	"github.com/nitpick-oss/nitpick/internal/notary"
+	"github.com/nitpick-oss/nitpick/internal/server"
+)
+
+// runImport copies what an earlier, file-backed server kept into the database. It
+// is for the move from one to the other and is safe to run again: what the database
+// has is never overwritten.
+func runImport(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("nitpick-server import", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("data-dir", "", "the data directory the file-backed server used")
+	url := fs.String("database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database to copy into (default $NITPICK_DATABASE_URL)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *dir == "" {
+		_, _ = fmt.Fprintln(stderr, "nitpick-server import: -data-dir is required")
+		return 2
+	}
+	db, err := database.Open(ctx, *url)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "nitpick-server import:", err)
+		return 1
+	}
+	defer func() { _ = db.Close() }()
+	var models []any
+	models = append(models, notary.Models()...)
+	models = append(models, insights.Models()...)
+	models = append(models, server.Models()...)
+	if err := db.Migrate(ctx, models...); err != nil {
+		_, _ = fmt.Fprintln(stderr, "nitpick-server import:", err)
+		return 1
+	}
+	res, err := importDir(ctx, db, *dir)
+	_, _ = fmt.Fprintf(stdout, "notary records copied: %d, history copied: %d, already in the database: %d, skipped: %d\n",
+		res.Notary.Records, res.Notary.History, res.Notary.Present, res.Notary.Skipped)
+	for _, n := range res.Notary.Names {
+		_, _ = fmt.Fprintf(stdout, "  skipped %s\n", n)
+	}
+	_, _ = fmt.Fprintf(stdout, "insights reviews copied: %d, already in the database: %d, skipped: %d\n",
+		res.Insights.Moved, res.Insights.Present, res.Insights.Skipped)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "nitpick-server import:", err)
+		return 1
+	}
+	return 0
+}
+
+type importResult struct {
+	Notary   notary.ImportCounts
+	Insights insights.ImportCounts
+}
+
+// importDir copies the notary records in dir and the insights reviews in
+// dir/insights. It holds the directories' lock files for the whole copy, so a
+// file-backed server that starts meanwhile is refused and cannot add to files
+// already read. A directory a server already holds is refused up front.
+func importDir(ctx context.Context, db *database.DB, dir string) (importResult, error) {
+	var res importResult
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return res, fmt.Errorf("%s is not a directory", dir)
+	}
+	for _, d := range []string{dir, filepath.Join(dir, "insights")} {
+		release, err := holdDirectory(d)
+		if err != nil {
+			return res, err
+		}
+		defer release()
+	}
+	if res.Notary, err = notary.NewDBStore(db).ImportDir(ctx, dir); err != nil {
+		return res, err
+	}
+	f, err := os.Open(filepath.Join(dir, "insights", "reviews.jsonl"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return res, nil
+	case err != nil:
+		return res, err
+	}
+	defer func() { _ = f.Close() }()
+	res.Insights, err = insights.NewStore(db).Import(ctx, f)
+	return res, err
+}
+
+// holdDirectory takes the lock file a file-backed server takes on dir and returns
+// what gives it up. It fails when a process already holds it. A directory with no
+// lock file has no server writing to it, and is held by nothing.
+func holdDirectory(dir string) (func(), error) {
+	p := filepath.Join(dir, ".lock")
+	if _, err := os.Stat(p); err != nil {
+		return func() {}, nil
+	}
+	l := flock.New(p)
+	ok, err := l.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("%s is in use by another process: stop the server that is writing to it first", dir)
+	}
+	return func() { _ = l.Unlock() }, nil
+}
