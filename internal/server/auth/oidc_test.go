@@ -25,15 +25,25 @@ type oidcSite struct {
 
 func newOIDCSite(t *testing.T, idp *fakeIDP, rules ...server.RoleRule) *oidcSite {
 	t.Helper()
+	return newOIDCSiteWith(t, idp, nil, rules...)
+}
+
+// newOIDCSiteWith is newOIDCSite with a change to the provider's configuration.
+func newOIDCSiteWith(t *testing.T, idp *fakeIDP, mod func(*OIDCConfig), rules ...server.RoleRule) *oidcSite {
+	t.Helper()
 	// The provider must be told the server's address before the server has one, so
 	// serve through a placeholder and fill it in.
 	var handler http.Handler
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(ts.Close)
-	o, err := NewOIDC(context.Background(), OIDCConfig{
+	cfg := OIDCConfig{
 		Issuer: idp.srv.URL, ClientID: "client-1", ClientSecret: "secret", RedirectURL: ts.URL + "/auth/oidc/callback",
 		GroupsClaim: "groups", HTTPClient: idp.srv.Client(),
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	if mod != nil {
+		mod(&cfg)
+	}
+	o, err := NewOIDC(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,5 +522,95 @@ func TestABrowserWithADifferentBindingCookieCannotFinishAFlow(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusSeeOther {
 		t.Fatal("a browser with a different binding cookie finished another browser's flow")
+	}
+}
+
+func TestAnEmailIsOfferedToTheDirectoryOnlyWhenTheProviderSaysItIsVerified(t *testing.T) {
+	for name, tc := range map[string]struct {
+		verified any
+		want     string
+	}{
+		"verified":         {true, "ana@example.com"},
+		"verified as text": {"true", "ana@example.com"},
+		"not verified":     {false, ""},
+		"not said at all":  {nil, ""},
+		"the wrong type":   {1, ""},
+		"false as text":    {"false", ""},
+	} {
+		idp := newFakeIDP(t)
+		idp.extra = map[string]any{"email": "ana@example.com"}
+		if tc.verified != nil {
+			idp.extra["email_verified"] = tc.verified
+		}
+		s := newOIDCSiteWith(t, idp, func(c *OIDCConfig) { c.DirectoryClaim = "email" })
+		s.finish(s.begin("/ui/"))
+		if got := lastIdentity(t, s.site).DirectoryKey; got != tc.want {
+			t.Errorf("%s: the directory key = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestAClaimOtherThanEmailIsOfferedAsIs(t *testing.T) {
+	idp := newFakeIDP(t)
+	idp.extra = map[string]any{"oid": "7f0c-object-id"}
+	s := newOIDCSiteWith(t, idp, func(c *OIDCConfig) { c.DirectoryClaim = "oid" })
+	s.finish(s.begin("/ui/"))
+	if got := lastIdentity(t, s.site).DirectoryKey; got != "7f0c-object-id" {
+		t.Errorf("the directory key = %q", got)
+	}
+}
+
+func TestAProviderThatOmitsGroupsBecauseThereAreTooManyDoesNotSignThePersonIn(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"entra: claim names": {"_claim_names": map[string]any{"groups": "src1"}},
+		"entra: hasgroups":   {"hasgroups": true},
+	} {
+		idp := newFakeIDP(t)
+		idp.extra = extra
+		s := newOIDCSite(t, idp, server.RoleRule{Roles: []server.Role{"admin"}, Provider: "oidc", Group: "ops"})
+		resp, _ := s.finish(s.begin("/ui/"))
+		if resp.StatusCode == http.StatusSeeOther {
+			t.Errorf("%s: a person whose groups were omitted was signed in", name)
+		}
+	}
+}
+
+// A person whose token has no claim the directory knows them by is signed in with no key,
+// and SCIM cannot match them. The sign-in goes on, and the log names the claim.
+func TestADirectoryClaimTheTokenLacksIsLoggedByNameAndTheSignInGoesOn(t *testing.T) {
+	signIn := func(claim string, extra map[string]any) (string, server.Identity) {
+		idp := newFakeIDP(t)
+		idp.extra = extra
+		s := newOIDCSiteWith(t, idp, func(c *OIDCConfig) { c.DirectoryClaim = claim })
+		var buf strings.Builder
+		s.o.log = slog.New(slog.NewTextHandler(&buf, nil))
+		resp, _ := s.finish(s.begin("/ui/"))
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("with claim %q the sign-in answered %d, want it to go on", claim, resp.StatusCode)
+		}
+		return buf.String(), lastIdentity(t, s.site)
+	}
+	out, id := signIn("oid", map[string]any{"email": "ana@example.com"})
+	if id.DirectoryKey != "" || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "oid") {
+		t.Errorf("a missing claim: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	if strings.Contains(out, "ana@example.com") {
+		t.Errorf("the log carries what the token held:\n%s", out)
+	}
+	// An email the provider has not verified is not offered, which is the same absence.
+	out, id = signIn("email", map[string]any{"email": "ana@example.com"})
+	if id.DirectoryKey != "" || !strings.Contains(out, "email") {
+		t.Errorf("an unverified email: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	// Rule 10: with the claim present nothing is logged.
+	out, id = signIn("oid", map[string]any{"oid": "7f0c-object-id"})
+	if id.DirectoryKey != "7f0c-object-id" || strings.Contains(out, "directory") {
+		t.Errorf("a claim that was there: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	// With no claim configured the directory is asked by the subject on purpose, and that
+	// is not a person who went unmatched, so nothing is logged for every sign-in.
+	out, id = signIn("", map[string]any{"email": "ana@example.com"})
+	if id.DirectoryKey != "" || strings.Contains(out, "directory") {
+		t.Errorf("no claim configured: key %q, log:\n%s", id.DirectoryKey, out)
 	}
 }

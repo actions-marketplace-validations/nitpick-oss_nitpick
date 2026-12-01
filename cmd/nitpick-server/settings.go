@@ -36,7 +36,7 @@ func (c *fileConfig) fileSettings() (map[string]json.RawMessage, error) {
 	if o := c.Auth.OIDC; o != nil {
 		for key, v := range map[string]string{
 			settings.KeyOIDCIssuer: o.Issuer, settings.KeyOIDCClientID: o.ClientID, settings.KeyOIDCRedirectURL: o.RedirectURL,
-			settings.KeyOIDCGroupsClaim: o.GroupsClaim, settings.KeyOIDCLabel: o.Label,
+			settings.KeyOIDCGroupsClaim: o.GroupsClaim, settings.KeyOIDCDirectoryClaim: o.DirectoryClaim, settings.KeyOIDCLabel: o.Label,
 		} {
 			if v != "" {
 				set(key, v)
@@ -115,6 +115,7 @@ func oidcConfig(r settings.Resolved) (auth.OIDCConfig, error) {
 	c.ClientID, _ = r.String(settings.KeyOIDCClientID)
 	c.RedirectURL, _ = r.String(settings.KeyOIDCRedirectURL)
 	c.GroupsClaim, _ = r.String(settings.KeyOIDCGroupsClaim)
+	c.DirectoryClaim, _ = r.String(settings.KeyOIDCDirectoryClaim)
 	c.Label, _ = r.String(settings.KeyOIDCLabel)
 	c.Scopes, _ = r.Strings(settings.KeyOIDCScopes)
 	if ref, ok := r.Secret(settings.KeyOIDCClientSecret); ok {

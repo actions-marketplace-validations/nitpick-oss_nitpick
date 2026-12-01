@@ -175,3 +175,133 @@ func TestADuplicateKeyIsRecognisedOnBothEngines(t *testing.T) {
 		}
 	})
 }
+
+type caseProbe struct {
+	ID   uint   `gorm:"primaryKey;autoIncrement"`
+	Name string `gorm:"size:100;uniqueIndex"`
+}
+
+func (caseProbe) TableName() string { return "case_probe" }
+
+// A string key is exact on both engines: "Ana" and "ana" are two keys, and "ana " is a
+// third, and an equality match for one does not find another. MySQL's default collation
+// would say the first two are the same, and its binary one the last two.
+func TestStringKeysAreComparedExactlyOnEachEngine(t *testing.T) {
+	databasetest.Each(t, []any{&caseProbe{}}, func(t *databasetest.Sub) {
+		db := t.DB
+		for _, name := range []string{"Ana", "ana", "ANA", "ana ", " ana"} {
+			if err := db.Create(&caseProbe{Name: name}).Error; err != nil {
+				t.Fatalf("%q was refused beside a name that differs only in case: %v", name, err)
+			}
+		}
+		var n int64
+		if err := db.Model(&caseProbe{}).Where("name = ?", "ana").Count(&n).Error; err != nil || n != 1 {
+			t.Fatalf("name = 'ana' matched %d rows (%v), want exactly 1", n, err)
+		}
+		if err := db.Model(&caseProbe{}).Where("name = ?", "ana ").Count(&n).Error; err != nil || n != 1 {
+			t.Fatalf("name = 'ana ' matched %d rows (%v), want exactly 1", n, err)
+		}
+	})
+}
+
+func TestOnlyMySQLEightOrNewerIsAccepted(t *testing.T) {
+	for v, ok := range map[string]bool{
+		"8.0.36": true, "8.4.3": true, "9.1.0": true, "8.0.36-0ubuntu0.22.04.1": true,
+		"5.7.44": false, "5.6.51": false, "": false, "garbage": false,
+		"10.11.6-MariaDB-1:10.11.6+maria~ubu2204": false, "11.4.2-MariaDB": false,
+	} {
+		if err := database.AcceptableMySQL(v); (err == nil) != ok {
+			t.Errorf("%q accepted = %v, want %v (%v)", v, err == nil, ok, err)
+		}
+	}
+}
+
+type oldProbe struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:50"`
+}
+
+func (oldProbe) TableName() string { return "old_probe" }
+
+type newProbe struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:50"`
+}
+
+func (newProbe) TableName() string { return "new_probe" }
+
+// A database first made by an earlier release has tables that compare loosely. The
+// migration does not change them, so the server has to be able to say which they are.
+func TestATableMadeBeforeExactComparisonIsReportedAndOneMadeAfterIsNot(t *testing.T) {
+	databasetest.Each(t, nil, func(t *databasetest.Sub) {
+		db := t.DB
+		if db.Dialect == database.MySQL {
+			if err := db.Exec("CREATE TABLE old_probe (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci").Error; err != nil {
+				t.Fatal(err)
+			}
+		} else if err := db.Exec("CREATE TABLE old_probe (id BIGINT PRIMARY KEY, name VARCHAR(50))").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(context.Background(), &newProbe{}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.InexactTables(context.Background(), &oldProbe{}, &newProbe{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if db.Dialect == database.Postgres {
+			if len(got) != 0 {
+				t.Errorf("postgres compares exactly, but %v were reported", got)
+			}
+			return
+		}
+		if len(got) != 1 || got[0] != "old_probe" {
+			t.Errorf("reported %v, want only old_probe", got)
+		}
+	})
+}
+
+type mixedProbe struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:50"`
+	Note string `gorm:"size:50"`
+}
+
+func (mixedProbe) TableName() string { return "mixed_probe" }
+
+// MySQL lets a column carry a collation of its own. A table that is exact by default but
+// has one string column that compares loosely would merge "Ana" and "ana" in a unique key
+// on that column, so it is reported as the tables that are loose throughout are.
+func TestATableWithOneLooseColumnIsReportedAndOneWithNoneIsNot(t *testing.T) {
+	databasetest.Each(t, nil, func(t *databasetest.Sub) {
+		db := t.DB
+		if db.Dialect != database.MySQL {
+			t.Skip("only MySQL has columns that compare loosely")
+		}
+		if err := db.Migrate(context.Background(), &newProbe{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("CREATE TABLE mixed_probe (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50), note VARCHAR(50) COLLATE utf8mb4_0900_ai_ci) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin").Error; err != nil {
+			t.Fatal(err)
+		}
+		var tableDefault string
+		if err := db.Raw("SELECT table_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'mixed_probe'").Scan(&tableDefault).Error; err != nil || tableDefault != "utf8mb4_0900_bin" {
+			t.Fatalf("the probe's table default is %q (%v), want it exact so only the column is loose", tableDefault, err)
+		}
+		got, err := db.InexactTables(context.Background(), &mixedProbe{}, &newProbe{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != "mixed_probe" {
+			t.Errorf("reported %v, want only mixed_probe", got)
+		}
+		// Rule 10: the same table with the column made exact is not reported, so the
+		// report above is the column's.
+		if err := db.Exec("ALTER TABLE mixed_probe MODIFY note VARCHAR(50) COLLATE utf8mb4_0900_bin").Error; err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.InexactTables(context.Background(), &mixedProbe{}); err != nil || len(got) != 0 {
+			t.Errorf("after the column was made exact: %v, %v; want none", got, err)
+		}
+	})
+}

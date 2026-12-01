@@ -34,6 +34,9 @@ What is in it:
 |---|---|---|
 | `notary_records`, `notary_history` | records, and what a clear or a repair took out | the [notary](notary.md) |
 | `insights_reviews` | reviews | [insights](insights.md) |
+| `access_bindings`, `audit_events` | role bindings an administrator manages, and the audit trail | [access](access.md) |
+| `scim_users`, `scim_groups`, `scim_members`, `scim_revocations` | the people and groups a provisioning feed manages, and how many times each person's sessions were ended | [SCIM](access.md#scim) |
+| `server_settings` | settings kept in the database | [settings](#settings-in-the-database) |
 | `server_state` | sessions, sign-in in progress, the SAML replay guard, the sign-in limits, the CSRF key | the server |
 
 Because none of it is in a process, a person who signed in through one server is
@@ -44,6 +47,25 @@ the sign-in or the request and logs why, and does not let one through.
 
 Each server holds a pool of up to 20 connections, so the database's connection
 limit must be above 20 times the number of servers.
+
+MySQL must be 8.0 or newer. MariaDB is not supported, and the server refuses to
+start against it or against MySQL 5.7. A deployment that ran on either must move to
+MySQL 8 or Postgres before it upgrades. New tables compare strings exactly, as
+Postgres does: "Ana", "ana" and "ana " are three different keys. Tables that an
+earlier release made keep the collation they were made with. A table counts as loose
+when its default collation is, and also when any one string column has a loose
+collation of its own. The server refuses to
+start when a table that role bindings or SCIM look people up in is one of them, because
+"Ana" and "ana" would be the same person there. It names the table and the statement
+that converts it:
+
+```sql
+ALTER TABLE scim_users CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+```
+
+Run it for each table named, with the servers stopped. To start first and convert
+later, pass `-allow-inexact-tables`: the server then logs a warning on every start
+instead of refusing. Other tables with a loose collation only produce the warning.
 
 To move from the file-backed server this one replaced, copy its data directory in
 once: [`nitpick-server import`](notary.md#moving-records-from-a-data-directory).
@@ -97,7 +119,7 @@ own output against that and fails on a `data:` URL or a file from another origin
 
 ## Signing in
 
-Three providers sit behind one interface, so the server does not hard-code a
+Four providers sit behind one interface, so the server does not hard-code a
 vendor. Configure any of them together. None of them grants a role: that is the
 role rules' job, below.
 
@@ -149,6 +171,7 @@ auth:
     client_secret_file: /etc/nitpick/oidc-secret
     redirect_url: https://nitpick.example.com/auth/oidc/callback
     groups_claim: groups          # the default
+    directory_claim: sub          # for SCIM: a name that never changes, see below
     label: Example SSO
 ```
 
@@ -161,6 +184,12 @@ client as audience, be unexpired and carry the nonce. A person's identity is the
 issuer and the `sub`, so the same `sub` from two providers is two people. What the
 person is told on a failure does not carry the reason, which goes to the log.
 
+`directory_claim` names the ID token claim that holds the name a [SCIM
+directory](access.md#matching-a-person-to-a-sign-in) knows the person by. It is
+only for SCIM. It does not change who the person is. If the provider leaves the
+groups out of the token because there are too many (Entra ID does this), the
+sign-in is refused, since a rule that denies by group would not apply.
+
 ### SAML 2.0
 
 ```yaml
@@ -172,6 +201,7 @@ auth:
     key_file: /etc/nitpick/sp.key
     cert_file: /etc/nitpick/sp.crt
     groups_attribute: groups      # the default
+    directory_attribute: ""       # for SCIM; empty is the NameID
 ```
 
 The provider's metadata comes from a file you give, so the certificate its
@@ -198,6 +228,55 @@ A response is accepted only if all of this holds, and each refusal has its own t
   is `SameSite=None`, because the answer is a cross-site POST that a `Lax` cookie
   would not accompany, and it holds only a random value.
 
+### OAuth 2.0
+
+For a provider that is not OpenID Connect, such as GitHub. A preset fills in the
+endpoints:
+
+```yaml
+auth:
+  oauth2:
+    preset: github
+    client_id: Iv1.abc123
+    client_secret_file: /etc/nitpick/github-secret
+    redirect_url: https://nitpick.example.com/auth/oauth2/callback
+```
+
+`preset` is `github` or `gitlab`. For GitHub Enterprise Server or a GitLab of your
+own, add `base_url`. For any other provider, leave `preset` out and give
+`auth_url`, `token_url` and `user_url`, and optionally `groups_url`,
+`subject_field`, `name_field`, `directory_field` and `group_field`. A `groups_url` that
+returns objects needs `group_field` to say which field holds each name. If the list
+holds objects and none has that field, the sign-in is refused, since every person would
+otherwise be read as having no groups. One object without the field among others that
+have it is skipped.
+
+This is the authorization code flow with PKCE, with the same `state` and browser
+binding as OpenID Connect. After the code exchange the server asks the provider's
+user API who the person is.
+
+- Every endpoint must be an `https` URL. The server refuses to start otherwise.
+- The subject is `github#<numeric id>`, not the login. A person can rename their
+  login and another person can then take the old one. The id does not change. A role
+  rule with `user:` needs the id. A rule with `group:` does not.
+- The groups for GitHub are the organisations the person belongs to (`acme`) and
+  their teams (`acme/platform`). A role rule for this provider must name a group
+  exactly: anyone can create an organisation, so a wildcard would match a name a
+  stranger registers. An organisation that restricts third-party apps
+  does not show up until its owners approve this one. For GitLab they are the groups
+  the person is a member of, by full path. Use `read_api` for GitLab groups, or use
+  GitLab's OpenID Connect provider and its `groups` claim.
+- If the groups cannot be read, the sign-in fails. The person is not signed in with
+  fewer groups than they have. A person whose list is longer than this server reads
+  (ten pages of 100) is refused for the same reason: the list was cut off. So is a
+  person who has a group whose name is over 255 characters, since that group cannot be
+  kept and a rule that denies by it would not apply.
+- `directory_field` names the field a [SCIM directory](access.md#matching-a-person-to-a-sign-in)
+  knows the person by. It has no default, and a login or an email is refused
+  unless you accept the risk.
+- The access token is not stored. The server refuses a redirect from the user API,
+  since the token would go with it.
+
 ## Settings in the database
 
 A setting can come from the configuration file, from the database, or be a default.
@@ -219,7 +298,7 @@ These settings are stored today. The file's own keys of the same names set them.
 | `session.idle`, `session.absolute` | duration | `session.idle`, `session.absolute` | `30m`, `12h` |
 | `auth.trust_forwarded_for` | bool | `auth.trust_forwarded_for` | `false` |
 | `auth.oidc.issuer`, `redirect_url` | URL | same, under `auth.oidc` | none |
-| `auth.oidc.client_id`, `groups_claim`, `label` | text | same | none, `groups`, none |
+| `auth.oidc.client_id`, `groups_claim`, `directory_claim`, `label` | text | same | none, `groups`, none, none |
 | `auth.oidc.scopes` | list | `auth.oidc.scopes` | `openid`, `profile`, `email` |
 | `auth.oidc.client_secret` | secret reference | `auth.oidc.client_secret_file` | none |
 
@@ -246,6 +325,18 @@ variable starting `NITPICK_SECRET_`. A database reference to the users file, the
 key, a service account token or `NITPICK_DATABASE_URL` is refused. With no secrets
 directory configured, the database can name no file.
 
+### What stays in the file
+
+SAML, OAuth 2.0, the password provider, the role rules and the role hierarchy, SCIM
+and the audit retention are read from the file alone. They are wiring, such as the
+URLs a secret is sent to, and a change to one deserves a deploy. A key the table
+above does not list is not a setting.
+
+SCIM is checked against the file. The directory key must be one known to stay the
+same for a person, and the file's value always wins over the database's, so the file
+is where that can be checked. A provider that only the database sets up cannot be the
+one a feed governs, and the server refuses to start if `scim.provider` names one.
+
 ### A sign-in method set up in the database
 
 OpenID Connect may be set up wholly in the database. If the file names an `oidc`
@@ -259,23 +350,31 @@ the server, as above. A role rule may name a provider only the database sets up.
 ## Roles
 
 A sign-in grants nothing by itself. Roles come from rules, and a person holds the
-union of every rule that matches them, or none:
+roles the rules give them, or none:
 
 ```yaml
 roles:
   - {role: authoritative, provider: oidc, group: nitpick-admins}
   - {role: read, provider: password, user: alice}
+  - {role: read, provider: oidc, group: eng-*}
+  - {role: read, provider: oidc, user: "https://idp.example.com#2f1c", deny: true}
 ```
 
 A rule names its `provider` and selects by exactly one of `user` (the provider's
-stable name for them) and `group` (a group the provider reported). The provider is
-required: a rule without one would match the same user or group on every sign-in
-provider. A rule with no provider, with neither or both selectors, or naming a
-provider that is not configured, is refused at start-up. So is a role that no enabled component declares: a typo such as
+stable name for them) and `group` (a group the provider reported, where `*` matches
+a run within one segment and `**` a run across `/`). The provider is required: a rule without one would match the
+same user or group on every sign-in provider. A `deny` rule takes the role away and
+beats every grant. A rule with no provider, with neither or both selectors, with a
+group of only wildcards, or naming a provider that is not configured, is refused at
+start-up. So is a role that no enabled component declares: a typo such as
 `authorative` would otherwise be the permission quietly not given, and the error
 lists the roles that exist. The notary's are `authoritative`, `provisional` and
-`read`. A person's roles are fixed when they sign in and last as long as the
-session.
+`read`.
+
+The server works out a person's roles again on every request, so a change to a
+binding or to a group in a SCIM directory applies on their next request. See
+[Access control and provisioning](access.md) for the role hierarchy, bindings that an
+administrator manages while the server runs, SCIM and the audit trail.
 
 ## Sessions and request protection
 
@@ -356,6 +455,10 @@ the database point at secrets, put those in a second Secret, one key per file, a
 database's references may point (see [Secrets](#secrets)). With Docker Compose,
 uncomment the two lines under `volumes` in `deploy/docker-compose.yml` and set
 `NITPICK_SERVER_CONFIG`.
+
+SCIM bearer tokens go in the chart as hashes, `scimTokens[0].name` and
+`scimTokens[0].hash`, or in a Secret you manage with one key, `tokens`, named by
+`scimExistingSecret`. The chart passes them to the server as `NITPICK_SCIM_TOKENS`.
 
 The chart starts a database of its own unless you point it at one, and runs as many
 servers as `replicaCount` says: see [the notary's Kubernetes

@@ -134,13 +134,14 @@ const (
 	KeySessionAbsolute   = "session.absolute"
 	KeyTrustForwardedFor = "auth.trust_forwarded_for"
 
-	KeyOIDCIssuer       = "auth.oidc.issuer"
-	KeyOIDCClientID     = "auth.oidc.client_id"
-	KeyOIDCClientSecret = "auth.oidc.client_secret"
-	KeyOIDCRedirectURL  = "auth.oidc.redirect_url"
-	KeyOIDCScopes       = "auth.oidc.scopes"
-	KeyOIDCGroupsClaim  = "auth.oidc.groups_claim"
-	KeyOIDCLabel        = "auth.oidc.label"
+	KeyOIDCIssuer         = "auth.oidc.issuer"
+	KeyOIDCClientID       = "auth.oidc.client_id"
+	KeyOIDCClientSecret   = "auth.oidc.client_secret"
+	KeyOIDCRedirectURL    = "auth.oidc.redirect_url"
+	KeyOIDCScopes         = "auth.oidc.scopes"
+	KeyOIDCGroupsClaim    = "auth.oidc.groups_claim"
+	KeyOIDCDirectoryClaim = "auth.oidc.directory_claim"
+	KeyOIDCLabel          = "auth.oidc.label"
 )
 
 // Specs are the settings the server has today: the session limits, the proxy
@@ -157,6 +158,7 @@ func Specs() []Spec {
 		{Key: KeyOIDCRedirectURL, Kind: KindURL},
 		{Key: KeyOIDCScopes, Kind: KindStringList},
 		{Key: KeyOIDCGroupsClaim, Kind: KindString, Default: json.RawMessage(`"groups"`)},
+		{Key: KeyOIDCDirectoryClaim, Kind: KindString},
 		{Key: KeyOIDCLabel, Kind: KindString},
 	}
 }

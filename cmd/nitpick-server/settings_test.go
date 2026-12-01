@@ -502,6 +502,7 @@ auth:
     redirect_url: https://np.example.com/cb
     scopes: [openid, groups]
     groups_claim: roles
+    directory_claim: oid
     label: SSO
 `, 0o600))
 	if err != nil {
@@ -515,7 +516,7 @@ auth:
 		settings.KeySessionIdle: `"5m0s"`, settings.KeySessionAbsolute: `"2h0m0s"`, settings.KeyTrustForwardedFor: `false`,
 		settings.KeyOIDCIssuer: `"https://idp.example.com"`, settings.KeyOIDCClientID: `"c"`, settings.KeyOIDCClientSecret: `"file:/run/s"`,
 		settings.KeyOIDCRedirectURL: `"https://np.example.com/cb"`, settings.KeyOIDCScopes: `["openid","groups"]`,
-		settings.KeyOIDCGroupsClaim: `"roles"`, settings.KeyOIDCLabel: `"SSO"`,
+		settings.KeyOIDCGroupsClaim: `"roles"`, settings.KeyOIDCDirectoryClaim: `"oid"`, settings.KeyOIDCLabel: `"SSO"`,
 	}
 	for k, v := range want {
 		if string(got[k]) != v {
@@ -559,5 +560,76 @@ func TestTheSecretsDirectoryIsAFlagWithTheChartsDefault(t *testing.T) {
 		if o.secretsDir != want {
 			t.Errorf("with %q the secrets directory is %q, want %q", args, o.secretsDir, want)
 		}
+	}
+}
+
+// A feed governs a provider by a directory key that must be known to stay the same
+// for a person. That is checked on the file, whose value of a key always wins, so a
+// provider only the database sets up cannot be the one a feed governs.
+func TestAProviderOnlyTheDatabaseSetsUpCannotBeTheOneAFeedGoverns(t *testing.T) {
+	idp := fakeIssuer(t)
+	o := opts(t)
+	withSecrets(t, o)
+	o.config = writeFile(t, t.TempDir(), "server.yaml", "components: [notary, scim]\nscim: {provider: oidc}\n", 0o600)
+	o.scimTokens = scimTokens{}
+	seed(t, o, policyFor(o), map[string]json.RawMessage{
+		settings.KeyOIDCIssuer: raw(`"` + idp.URL + `"`), settings.KeyOIDCClientID: raw(`"c"`), settings.KeyOIDCRedirectURL: raw(`"https://x/cb"`),
+		settings.KeyOIDCDirectoryClaim: raw(`"oid"`),
+	})
+	_, closeStore, err := build(context.Background(), o, quiet)
+	if err == nil {
+		closeStore()
+		t.Fatal("a feed was allowed to govern a provider only the database sets up")
+	}
+	if !strings.Contains(err.Error(), "scim") || !strings.Contains(err.Error(), "configuration file") {
+		t.Errorf("err = %v, want the refusal to say the provider must be in the configuration file", err)
+	}
+}
+
+// The directory claim is how a SCIM directory finds the person a sign-in is. It
+// must reach the provider from either layer, or SCIM would ask the directory by the
+// issuer and subject and deny everyone.
+func TestTheDirectoryClaimReachesTheOIDCProviderFromTheFileAndTheDatabase(t *testing.T) {
+	file := map[string]json.RawMessage{settings.KeyOIDCDirectoryClaim: raw(`"oid"`)}
+	for name, tc := range map[string]struct {
+		file   map[string]json.RawMessage
+		stored map[string]settings.Stored
+	}{
+		"the file":     {file: file},
+		"the database": {stored: map[string]settings.Stored{settings.KeyOIDCDirectoryClaim: {Raw: raw(`"oid"`)}}},
+	} {
+		r, err := settings.Resolve(settings.Specs(), settings.Policy{}, tc.file, tc.stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := oidcConfig(r)
+		if err != nil || c.DirectoryClaim != "oid" {
+			t.Errorf("%s: DirectoryClaim = %q, %v; want oid", name, c.DirectoryClaim, err)
+		}
+	}
+	empty, _ := settings.Resolve(settings.Specs(), settings.Policy{}, nil, nil)
+	if c, _ := oidcConfig(empty); c.DirectoryClaim != "" {
+		t.Errorf("with nothing set DirectoryClaim = %q, want none", c.DirectoryClaim)
+	}
+}
+
+// A role rule may name any provider something sets up, OAuth 2.0 included.
+func TestARoleRuleMayNameTheOAuth2ProviderTheFileSetsUp(t *testing.T) {
+	o := opts(t)
+	o.config = writeFile(t, t.TempDir(), "server.yaml",
+		"auth:\n  oauth2: {preset: github, client_id: c, redirect_url: 'https://np.example.com/auth/oauth2/callback'}\nroles:\n  - {role: read, provider: oauth2, group: acme}\n", 0o600)
+	_, closeStore, err := build(context.Background(), o, quiet)
+	if err != nil {
+		t.Fatalf("a rule for a configured OAuth 2.0 provider was refused: %v", err)
+	}
+	closeStore()
+
+	// Rule 10: the same rule with no provider behind it is the refusal.
+	o.config = writeFile(t, t.TempDir(), "server.yaml", "roles:\n  - {role: read, provider: oauth2, group: acme}\n", 0o600)
+	if _, closeStore, err := build(context.Background(), o, quiet); err == nil {
+		closeStore()
+		t.Error("a rule for an OAuth 2.0 provider nothing sets up was accepted")
+	} else if !strings.Contains(err.Error(), "not configured") {
+		t.Errorf("err = %v, want the provider named as not configured", err)
 	}
 }
