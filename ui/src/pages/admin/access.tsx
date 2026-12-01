@@ -2,6 +2,7 @@ import { PlusIcon, SearchIcon, Trash2Icon } from 'lucide-react'
 import { Fragment, useState, type FormEvent } from 'react'
 import { When } from '@/components/columns'
 import { DataTable, type Column } from '@/components/data-table/data-table'
+import { Pagination } from '@/components/data-table/pagination'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -15,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useApi } from '@/hooks/use-api'
+import { useLocalPages } from '@/hooks/use-local-pages'
 import { canSubmit, groupsFrom, summarize, toRequest, type Draft } from '@/lib/access'
 import { describe, getJSON, sendJSON } from '@/lib/api'
 import type { AdminOptions, Binding, Effective } from '@/lib/types'
@@ -22,6 +24,9 @@ import type { AdminOptions, Binding, Effective } from '@/lib/types'
 export default function AdminAccess() {
   const list = useApi<{ bindings: Binding[] }>('/v1/admin/bindings')
   const options = useApi<AdminOptions>('/v1/admin/options')
+  // The server answers with every binding, so the table pages them here.
+  const all = list.data?.bindings ?? []
+  const local = useLocalPages(all)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<Binding | null>(null)
 
@@ -78,13 +83,14 @@ export default function AdminAccess() {
       />
       <DataTable
         columns={columns}
-        rows={list.data?.bindings ?? []}
+        rows={local.rows}
         rowKey={(b) => String(b.id)}
         loading={list.loading}
         error={list.error}
         onRetry={list.reload}
         caption="Role bindings"
         columnsMenu={false}
+        pager={list.data && ((position) => <Pagination {...local.controls} position={position} />)}
         empty={
           <EmptyState title="No bindings yet">Roles come from the configuration file until someone adds a binding here.</EmptyState>
         }
