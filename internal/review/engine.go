@@ -2884,6 +2884,7 @@ func (e *Engine) publish(ctx context.Context, ref vcs.Ref, report *Report, files
 	}
 	if e.AssessPractices != nil {
 		report.Practices = e.AssessPractices(ctx, ref, report.PullRequest, report)
+		e.logPractices(report)
 	}
 	// Failures stay COMMENT: ResidualApprove is set only on a parsed yes.
 	judgeRan := residualJudgeEligible(report, e.Config)
@@ -3297,6 +3298,7 @@ func (e *Engine) incompleteDesignReview(ctx context.Context, ref vcs.Ref, report
 	}
 	if e.AssessPractices != nil {
 		report.Practices = e.AssessPractices(ctx, ref, report.PullRequest, report)
+		e.logPractices(report)
 	}
 	return report, err
 }
