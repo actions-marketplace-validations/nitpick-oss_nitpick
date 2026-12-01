@@ -228,6 +228,7 @@ func (g *GitHub) PullRequest(ctx context.Context, ref Ref) (*PullRequest, error)
 		HeadRepo: pr.GetHead().GetRepo().GetFullName(),
 		BaseRepo: pr.GetBase().GetRepo().GetFullName(),
 		Draft:    pr.GetDraft(),
+		Closed:   pr.GetState() == "closed",
 	}
 	if repositoryURL := pr.GetHead().GetRepo().GetHTMLURL(); repositoryURL != "" && out.HeadSHA != "" {
 		out.SourceBaseURL = strings.TrimSuffix(repositoryURL, "/") + "/blob/" + url.PathEscape(out.HeadSHA)
@@ -302,6 +303,29 @@ func (g *GitHub) BaseRevision(ctx context.Context, ref Ref) (string, error) {
 		return name, nil
 	}
 	return "", fmt.Errorf("github: %s: %w", ref, ErrNoBaseRevision)
+}
+
+// TreePaths lists every file of a revision, as repository-relative paths. It fails when
+// the forge truncates the listing, since a partial list would read as a smaller repository.
+func (g *GitHub) TreePaths(ctx context.Context, ref Ref) ([]string, error) {
+	commit, _, err := g.client.Git.GetCommit(ctx, ref.Owner, ref.Repo, ref.Head)
+	if err != nil {
+		return nil, fmt.Errorf("read the revision: %w", err)
+	}
+	tree, _, err := g.client.Git.GetTree(ctx, ref.Owner, ref.Repo, commit.GetTree().GetSHA(), true)
+	if err != nil {
+		return nil, fmt.Errorf("list the revision: %w", err)
+	}
+	if tree.GetTruncated() {
+		return nil, errors.New("the forge truncated the file listing")
+	}
+	out := make([]string, 0, len(tree.Entries))
+	for _, e := range tree.Entries {
+		if e.GetType() == "blob" {
+			out = append(out, e.GetPath())
+		}
+	}
+	return out, nil
 }
 
 // FileContent fetches a file at the pull request's head.
@@ -714,6 +738,7 @@ func (g *GitHub) PriorReview(ctx context.Context, ref Ref) (*PriorReview, error)
 				ID:          c.GetID(),
 				Path:        c.GetPath(),
 				Line:        c.GetLine(),
+				StartLine:   c.GetStartLine(),
 				Fingerprint: fp,
 				Class:       class,
 				Severity:    parseSeverity(body),
@@ -1244,6 +1269,36 @@ func (g *GitHub) CountAnswers(ctx context.Context, ref Ref) (int, error) {
 			return n, nil
 		}
 		rOpts.Page = resp.NextPage
+	}
+}
+
+// OwnComments returns the bodies of the conversation comments this reviewer posted on a pull
+// request that contain text. A comment counts only when it is authenticated as the reviewer
+// and carries its marker, so nobody else can write a record that is read back as ours.
+func (g *GitHub) OwnComments(ctx context.Context, ref Ref, text string) ([]string, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
+	actor, err := g.postingActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	opts := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		comments, resp, err := g.client.Issues.ListComments(ctx, ref.Owner, ref.Repo, ref.Number, opts)
+		if err != nil {
+			return nil, fmt.Errorf("github: list comments on %s: %w", ref, err)
+		}
+		for _, c := range comments {
+			if c.GetUser().GetID() == actor && strings.Contains(c.GetBody(), g.Bot) && strings.Contains(c.GetBody(), text) {
+				out = append(out, c.GetBody())
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return out, nil
+		}
+		opts.Page = resp.NextPage
 	}
 }
 

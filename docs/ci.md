@@ -395,6 +395,125 @@ the diff is read. Set `NITPICK_IGNORE_UNKNOWN_KEYS=1` on that workflow to
 ignore those keys and continue; see
 [Keys this version does not recognise](configuration.md#keys-this-version-does-not-recognise).
 
+## Fixing findings automatically
+
+!!! warning "Beta"
+    `nitpick autofix` is new. It writes to your repository without being asked, so try it
+    first on one repository with `-dry-run` and a small `max_findings`.
+
+`@nitpick-review fix` applies a finding when a maintainer asks. `nitpick autofix` does it
+without being asked, for the findings a policy selects. It is off, and turning it on is a
+decision to let a workflow write a branch and open a draft pull request.
+
+```yaml
+# .nitpick.yaml on the default branch
+review:
+  autofix:
+    enabled: true
+    min_severity: error        # fix errors and criticals only
+    classes: [correctness, security]
+    max_findings: 5
+    use_model: false           # only the replacement a finding already carries
+    require_checks: true       # the default: propose only what the checks passed
+    denied_paths: [internal/billing, "*.sql"]
+```
+
+Two things turn it on, and a pull request can supply neither. The repository variable
+`NITPICK_AUTOFIX` must be `true`, which turns on `.github/workflows/nitpick-autofix.yml`.
+That workflow runs when a review finishes, and it carries `contents: write` in a file of
+its own. And `review.autofix.enabled` must be set in the configuration on the base branch.
+A pull request that edits `.nitpick.yaml` does not change the policy it is fixed under.
+
+What a pass does, in order:
+
+1. It selects findings: at or above `min_severity`, in the listed `classes`, most severe
+   first, at most `max_findings`. Every finding it was given is either selected or
+   reported with the reason it was not.
+2. It applies the exact replacement that a finding publishes as a suggestion, with no
+   model. Several suggestions in one file are applied from the bottom up, and two that
+   want the same lines are not both applied.
+3. With `use_model: true` it asks `models.fix` for the findings that carry no suggestion.
+4. It runs `execution.checks` in the sandbox on the whole change. A failure goes back to
+   the model, as untrusted text, up to `max_attempts` times. A change that never passes
+   is not proposed, and the output says which findings were left and why.
+5. It opens a draft pull request into the branch under review, named
+   `nitpick/fix/<pull request>-<key>` where the key comes from the findings it fixed. The
+   same findings give the same branch, so a repeat writes nothing.
+
+The write has limits that no setting removes. It never touches a pull request from a
+fork, or one that is itself a fix this tool opened, or one that is closed. It never writes
+under `.github/`, to the reviewer's own configuration, to a lock file, or to a file that
+looks like a key or a credential. It refuses a change that creates a file, that is larger
+than `max_files` or `max_changed_lines`, that is not text, or that adds a line that looks
+like a credential. `denied_paths` adds to that list. At most `max_per_pull_request` fix
+branches are made for one pull request.
+
+Each fix it proposes leaves a record in the comment it posts on the pull request: the
+fingerprints of the findings it fixed, in a hidden marker. The next pass reads only the
+comments the reviewer itself wrote, and leaves a finding that has a record alone before any
+model is asked, so deleting a fix branch does not make the same fix come back. If the
+comments cannot be read, the pass stops and writes nothing.
+
+With `require_checks: true`, which is the default, an automatic fix is proposed only when
+`execution` is configured and its checks ran and passed. Set it to `false` to propose a
+change that was never run, which its pull request says plainly.
+
+`nitpick autofix -dry-run` works out the same fix and writes nothing.
+
+### A reviewer, an implementer and a critic
+
+`models.fix` sees only the file a finding names, and the cause of a defect is often
+somewhere else. With `use_model: true` and `agentic: true`, a finding that carries no
+suggestion goes through three roles that do not share a conversation. This is the split
+deep review uses for its own findings.
+
+```yaml
+models:
+  fix: {provider: openrouter, model: vendor/implementer}
+  fix_review: {provider: openrouter, model: vendor/reviewer}   # optional, defaults to models.fix
+  fix_critic: {provider: openrouter, model: vendor/critic}     # optional, defaults to models.fix
+review:
+  autofix:
+    use_model: true
+    agentic: true
+    agent_rounds: 2      # implementer and critic, at most 4
+    agent_turns: 8       # model calls one role makes in one round, at most 20
+    add_tests: true      # the default
+```
+
+1. The reviewer reads the repository and judges each finding as `confirmed`, `refuted` or
+   `uncertain`. It also names the cause, the files that must change, and a contract: what
+   a correct fix has to satisfy, taken from doc comments, tests and callers. A finding it
+   refutes, or cannot confirm, is left alone with its reason, and no code is written for
+   it. It writes no code.
+2. The implementer writes the change, given the diagnosis and the contract. It may add one
+   regression test to an existing test file, after the tests already there. It may not
+   change or remove a line of a test file.
+3. The guards and `execution.checks` run on the change. A failure goes back to the
+   implementer with what the checks printed.
+4. The critic has not seen how the change was made. It reads the diff against the contract
+   and reads the changed files, and it accepts, sends the change back or rejects it. The
+   change is proposed only if the critic accepts. A critic that cannot run, or says
+   `accept` beside a statement it marked unmet, has not accepted.
+
+A role ends by calling one tool, which the last turn forces. A provider that refuses a forced
+tool is asked in the next weaker way (any tool, then the model's own choice), and the way that
+worked is kept. A last turn that comes back with no call, with a cut-off answer, or with one
+that does not fit the format gets one more try with reasoning off and room to finish, and
+then the role ends with an error and the findings are left unfixed.
+
+All three can read files, list directories and search, and none can write or run anything.
+They are barred from the paths the write guards refuse, because what they read goes to the
+model provider. The pull request lists what each role said under "How it was validated".
+
+An independent check is worth more than the same model reading its own work, so name a
+different model for `fix_critic` if you can. Each pass costs several model calls for each
+finding, which is why it is off.
+
+!!! warning "What this does not show"
+    Passing checks show that the tests that exist pass, and not that the fix is complete.
+    The critic is a model and can be wrong. The diff is the thing to read.
+
 ## Any other CI
 
 ```bash
