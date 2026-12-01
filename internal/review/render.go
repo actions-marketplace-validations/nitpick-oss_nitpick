@@ -453,70 +453,181 @@ func fenceFor(s string) string {
 // findings were all thrown away for a forged path, publishes nothing at all
 // and is indistinguishable from a clean review.
 func renderSummary(report *Report, cfg *config.Config) string {
-	var b strings.Builder
+	var parts []summaryPart
+	must := func(text string) {
+		if text != "" {
+			parts = append(parts, summaryPart{text: text})
+		}
+	}
+	may := func(kind, text string) {
+		if text != "" {
+			parts = append(parts, summaryPart{text: text, optional: true, kind: kind})
+		}
+	}
+
 	if notice := report.Learnings.notice(); notice != "" {
-		b.WriteString(notice + "\n\n")
+		must(notice + "\n\n")
 	}
 
 	// First, because it changes how everything below it should be read: these
 	// findings, these skips and these budgets are the product of a policy that
 	// is not the one in the change.
-	b.WriteString(policyNotice(report))
-	b.WriteString(fastReviewNotice(report))
-	b.WriteString(unknownKeyNotice(report))
-	b.WriteString(incrementalNotice(report))
-	b.WriteString(nothingReviewedNotice(report))
-	b.WriteString(linterNotice(report))
-	b.WriteString(uncoveredNotice(report))
-	b.WriteString(discardNotice(report))
-	b.WriteString(callerWalkNotice(report))
-	b.WriteString(flowNotice(report))
+	must(policyNotice(report))
+	must(fastReviewNotice(report))
+	must(unknownKeyNotice(report))
+	must(incrementalNotice(report))
+	must(nothingReviewedNotice(report))
+	must(linterNotice(report))
+	must(uncoveredNotice(report))
+	must(discardNotice(report))
+	must(callerWalkNotice(report))
+	must(flowNotice(report))
 	// With the others, and NOT inside the walkthrough: a ceiling that changed
 	// what was reviewed is a fact about coverage, and review.summary turning
 	// the walkthrough off must not turn it into a silent trim.
-	b.WriteString(budgetNote(report))
+	must(budgetNote(report))
 	if report.ReusedRequests > 0 {
-		fmt.Fprintf(&b, "Reused %d completed model result(s) from the previous review. Open comments are checked again.\n\n", report.ReusedRequests)
+		must(fmt.Sprintf("Reused %d completed model result(s) from the previous review. Open comments are checked again.\n\n", report.ReusedRequests))
 	}
 	// Same rule, same reason. A stage that did not run is a fact about what
 	// the findings below have been through, and review.summary is a setting
 	// about prose.
-	b.WriteString(stageNotice(report))
-	b.WriteString(EscalationNotice(report))
+	must(stageNotice(report))
+	must(EscalationNotice(report))
 
 	if cfg == nil || cfg.Review.Summary {
-		b.WriteString(walkthrough(report, cfg))
+		must(walkthrough(report, cfg))
 	}
 
+	// From here on each part is a list that grows with the change and that the review does
+	// not depend on to be read correctly, so each can be left out whole, and counted, to keep
+	// the engineering practices block in the body. See fitSummary.
 	if notes := overruledNotes(report); notes != "" {
 		// The heading has to describe what happened. These findings were
 		// reported and then withheld; calling them anything else repeats an
 		// error this renderer has already been fixed for once.
-		b.WriteString("\n<details>\n<summary>Reported by the reviewer, then withheld " + report.WithheldCause() + "</summary>\n\n")
-		b.WriteString(notes)
-		b.WriteString("\n</details>\n")
+		may("withheld findings", "\n<details>\n<summary>Reported by the reviewer, then withheld "+report.WithheldCause()+"</summary>\n\n"+notes+"\n</details>\n")
 	}
 
 	for _, finding := range report.Findings {
 		if finding.SummaryOnly {
-			fmt.Fprintf(&b, "\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil))
+			may("design evidence", fmt.Sprintf("\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil)))
 		}
 	}
 	if len(report.UnpublishedModelFindings) > 0 {
+		var b strings.Builder
 		b.WriteString("\n\n<details><summary>Model claims with unsupported source locations</summary>\n\n")
 		for _, finding := range report.UnpublishedModelFindings {
 			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s</p>\n", inline(finding.Path), finding.Line, inline(finding.Title), inline(finding.Unresolved))
 		}
 		b.WriteString("\n</details>\n")
+		may("claims with unsupported locations", b.String())
 	}
+
+	var practicesBlock string
 	if report.Practices != nil {
-		b.WriteString("\n\n<details><summary>Engineering practices</summary>\n\n<pre>" + html.EscapeString(report.Practices.Text()) + "</pre>\n\n</details>")
+		practicesBlock = "\n\n<details><summary>Engineering practices</summary>\n\n<pre>" + html.EscapeString(boundPracticesText(report.Practices.Text(), maxPracticesBytes)) + "</pre>\n\n</details>"
 	}
-	out := strings.TrimSpace(b.String())
+	head := header(report, cfg)
+	out := strings.TrimSpace(fitSummary(parts, practicesBlock, summaryRoom(head)))
 	if out == "" {
 		return ""
 	}
-	return header(report, cfg) + out + "\n\n" + vcs.SummaryFooter
+	return head + out + "\n\n" + vcs.SummaryFooter
+}
+
+// summaryRoom is what the body may use once the header and the footer are written around it.
+func summaryRoom(head string) int {
+	return vcs.SummaryBudget - len(head) - len("\n\n") - len(vcs.SummaryFooter)
+}
+
+// summaryPart is one piece of a review summary. An optional part can be left out whole, and
+// its kind is what the note says was left out.
+type summaryPart struct {
+	text     string
+	optional bool
+	kind     string
+}
+
+// maxPracticesBytes bounds the practices text shown in the summary. The block is the part
+// fitSummary protects, so it cannot also be the part nothing bounds: a policy with a thousand
+// violations lists a line for each, and the forge would cut it anyway. The text is cut at a
+// line, so the checks and their counts, which come first, are shown, and the omission is
+// counted. The review log carries every finding that blocked.
+const maxPracticesBytes = 20000
+
+// boundPracticesText returns text cut at a line boundary within limit bytes, with a count of
+// the lines that were not shown.
+func boundPracticesText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	used, shown := 0, 0
+	for _, l := range lines {
+		if used+len(l) > limit {
+			break
+		}
+		used += len(l)
+		shown++
+	}
+	return strings.Join(lines[:shown], "") + fmt.Sprintf("... %d more line(s) of this report are not shown. The review log lists each finding that blocked.\n", len(lines)-shown)
+}
+
+// omissionNoteReserve is the room kept for the note that says sections were left out, so
+// writing the note cannot be what pushes the block it protects over the limit.
+const omissionNoteReserve = 200
+
+// fitSummary joins the parts and then the block that has to survive, leaving out whole
+// optional parts that do not fit and saying how many.
+//
+// GitHub cuts a review summary from the end and the engineering practices block is written
+// last, so a list that grows with the change removed the one part that says why a check
+// failed, and a cut in the middle of a <details> block swallowed what followed it. A part
+// is therefore kept whole or left out whole, in the order written, and the block's size is
+// taken off the room before any optional part is placed, and the block is itself bounded
+// (see maxPracticesBytes). Parts that are not optional are kept whatever their size: they are
+// the notices that make silence mean something, and each is bounded where it is written, so a
+// summary too large to hold them is the old behaviour, not a new one. With no block to protect
+// nothing is left out.
+func fitSummary(parts []summaryPart, block string, room int) string {
+	var b strings.Builder
+	used := len(block) + omissionNoteReserve
+	for _, p := range parts {
+		if !p.optional {
+			used += len(p.text)
+		}
+	}
+
+	left, kinds := 0, map[string]int{}
+	var order []string
+	for _, p := range parts {
+		switch {
+		case !p.optional:
+			b.WriteString(p.text)
+		case block == "" || used+len(p.text) <= room:
+			b.WriteString(p.text)
+			used += len(p.text)
+		default:
+			left++
+			if _, seen := kinds[p.kind]; !seen {
+				order = append(order, p.kind)
+			}
+			kinds[p.kind]++
+		}
+	}
+	if left > 0 {
+		named := make([]string, 0, len(order))
+		for _, k := range order {
+			named = append(named, fmt.Sprintf("%s: %d", k, kinds[k]))
+		}
+		fmt.Fprintf(&b, "\n\n> %d section(s) of this summary were left out to keep the engineering practices result within the size GitHub keeps (%s).\n", left, strings.Join(named, ", "))
+	}
+	b.WriteString(block)
+	return b.String()
 }
 
 // fastReviewNotice states the deliberate limits of the bounded command.
@@ -975,6 +1086,12 @@ func blockquote(s string) string {
 	return b.String()
 }
 
+// maxIncompleteListed bounds the files named under "This review is incomplete". The
+// sentence above them carries the total, and the list is not one of the parts that can be
+// left out to make room, so it has to be bounded where it is written: a run that lost most
+// of a large change is the run with the longest list.
+const maxIncompleteListed = 20
+
 // walkthrough is the narration review.summary controls.
 func walkthrough(report *Report, cfg *config.Config) string {
 	var b strings.Builder
@@ -1002,11 +1119,14 @@ func walkthrough(report *Report, cfg *config.Config) string {
 	if !report.Complete() {
 		fmt.Fprintf(&b, "\n> **This review is incomplete.** %d file(s) could not be reviewed, "+
 			"so the absence of findings for them means nothing:\n>\n", len(report.Incomplete))
-		for _, path := range report.Incomplete {
+		for _, path := range report.Incomplete[:min(len(report.Incomplete), maxIncompleteListed)] {
 			// Flattened for the same reason a finding's title is: this list can
 			// carry a path taken from the diff, and a name containing a newline
 			// breaks out of the bullet and continues at top level.
 			fmt.Fprintf(&b, "> - `%s`\n", inline(path))
+		}
+		if rest := len(report.Incomplete) - maxIncompleteListed; rest > 0 {
+			fmt.Fprintf(&b, "> - and %d more\n", rest)
 		}
 	}
 
