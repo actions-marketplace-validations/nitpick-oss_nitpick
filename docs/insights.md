@@ -81,6 +81,41 @@ check agreed it was real and rated it lower. It takes `page` and `page_size`, `s
 which finds text in the path, the title or the check's name. A review that dropped
 nothing is an empty page, and one that does not exist is a 404.
 
+### The findings of one review
+
+A review can hold up to 500 findings, so the page of one review does not carry them.
+`GET /v1/reviews/{id}` answers the review with `findings_total`, how many it has, and no
+list. `GET /v1/reviews/{id}/findings` answers one page of them in the same envelope as the
+other lists, with `all`, how many the review has whatever the filters, and `classes`, the
+classes of the whole review, so that choosing one does not empty the choices. A filter
+that matched nothing has `total` 0 and `all` above it, which a review with no findings
+does not.
+
+It takes `page`, `page_size` (at most 100), `sort` (`severity`, the default and most
+severe first, `path`, or `class`), `order`, and these filters, which combine:
+
+- `severity`, one or more of `nit`, `info`, `warning`, `error`, `critical`, separated by commas.
+- `class`, the class exactly.
+- `path`, text the path holds, ignoring case.
+- `settled`, `true` for findings a check settled and `false` for the rest. A finding that
+  no check settled carries `unresolved`, the reason.
+- `q`, at most 200 characters, a case-insensitive substring match over the path, the title
+  and the rationale. It is `LIKE` with the pattern characters escaped, not the database's
+  text search, because that has a different syntax and different results on Postgres and
+  MySQL, and a review's 500 findings are few enough for a scan.
+
+A value it does not know is a 400, and not ignored. Every sort ends in the order the
+findings arrived in, so a finding does not move between pages. The rows are in
+`insights_findings`, written with the review in one transaction. A review kept before
+that table existed has its rows made from its body the first time its page is read.
+
+The review's stored body still holds its findings and is the source of truth, as the
+analytics read them there; the rows are a copy made for paging. `GET /v1/reviews/{id}` used
+to return a `findings` array and no longer does: read `findings_total` and the route above,
+or the MCP `get_review` tool, which still returns the whole review. A review kept before
+`unresolved` existed has none, so every finding of it reads as settled. The page of what was
+not posted keeps its page in `np_page` and `np_page_size`, since `page` is the findings'.
+
 ## Size and retention
 
 There is no retention yet: every review stays in the table. A request reads the
@@ -95,6 +130,7 @@ them:
 
 ```sql
 DELETE FROM insights_withheld WHERE review_id NOT IN (SELECT id FROM insights_reviews);
+DELETE FROM insights_findings WHERE review_id NOT IN (SELECT id FROM insights_reviews);
 ```
 
 A write token may post up to 8 MiB per request and there is no rate limit. Give
