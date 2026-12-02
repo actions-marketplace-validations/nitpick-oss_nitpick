@@ -1835,6 +1835,11 @@ MaxTokens caps the complete rendered section. Zero selects the built-in cap of 2
 string, default `none`.
 Repository is the operator-authorized repository identity bound to each reference.
 
+### `review.learnings.require_other_accepter`
+
+boolean, default `false`.
+RequireOtherAccepter refuses an acceptance from the author of the pull request the learning was drafted on.
+
 ### `review.max_design_tasks`
 
 integer, default `24`.

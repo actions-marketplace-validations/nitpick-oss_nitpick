@@ -65,3 +65,22 @@ func TestTheOperatorCanTurnOnLearningFromReplies(t *testing.T) {
 		t.Errorf("learning from replies is on by default")
 	}
 }
+
+// Requiring a second accepter is the operator's decision, so a change cannot switch it off for
+// itself once the operator has switched it on.
+func TestARepositoryCannotRelaxTheOperatorsRequirementOfAnotherAccepter(t *testing.T) {
+	writeUser(t, jevBase+"review:\n  learnings: {enabled: true, repository: example/project, learn_from_replies: true, require_other_accepter: true}\n")
+	root := writeConfig(t, "review:\n  learnings: {require_other_accepter: false}\n")
+
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !cfg.Review.Learnings.RequireOtherAccepter || !slices.Contains(cfg.Dropped, "review.learnings") {
+		t.Errorf("the repository relaxed it: %+v dropped=%v", cfg.Review.Learnings, cfg.Dropped)
+	}
+	if Defaults().Review.Learnings.RequireOtherAccepter {
+		t.Error("another accepter is required by default")
+	}
+}
