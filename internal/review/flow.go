@@ -75,7 +75,7 @@ func flowNotice(report *Report) string {
 				fmt.Fprintf(&b, "- and %d more\n", len(d.Calls)-flowListMax)
 				break
 			}
-			fmt.Fprintf(&b, "- %s to %s (%s), %s\n", inlineClipped(c.From, maxNoticeText), inlineClipped(c.To, maxNoticeText), c.Kind, sourceLink(report, c.Path, c.Line, fmt.Sprintf("%s:%d", clipText(c.Path, maxPathText), c.Line)))
+			fmt.Fprintf(&b, "- %s to %s (%s), %s\n", literalClipped(c.From, maxNoticeText), literalClipped(c.To, maxNoticeText), c.Kind, sourceLink(report, c.Path, c.Line, fmt.Sprintf("%s:%d", clipText(c.Path, maxPathText), c.Line)))
 		}
 		b.WriteString("\n")
 	}
@@ -86,7 +86,7 @@ func flowNotice(report *Report) string {
 				fmt.Fprintf(&b, "- and %d more\n", len(d.Locations)-flowListMax)
 				break
 			}
-			fmt.Fprintf(&b, "- %s, %s\n", inlineClipped(l.Label, maxNoticeText), sourceLink(report, l.Path, l.Line, fmt.Sprintf("%s:%d", clipText(l.Path, maxPathText), l.Line)))
+			fmt.Fprintf(&b, "- %s, %s\n", literalClipped(l.Label, maxNoticeText), sourceLink(report, l.Path, l.Line, fmt.Sprintf("%s:%d", clipText(l.Path, maxPathText), l.Line)))
 		}
 		b.WriteString("\n")
 	}
@@ -95,7 +95,7 @@ func flowNotice(report *Report) string {
 		fmt.Fprintf(&b, " The diagram stops at %d nodes.", d.Nodes)
 	}
 	for _, limit := range d.Limits[:min(len(d.Limits), maxNoticeItems)] {
-		b.WriteString(" " + inlineClipped(limit, 2*maxNoticeText))
+		b.WriteString(" " + literalClipped(limit, 2*maxNoticeText))
 	}
 	if rest := len(d.Limits) - maxNoticeItems; rest > 0 {
 		b.WriteString(" " + moreItems(rest, "other limit(s)") + ".")
@@ -107,7 +107,7 @@ func flowNotice(report *Report) string {
 func flowHeadline(changed []string) string {
 	const shown = 3
 	if len(changed) <= shown {
-		return inlineClipped(strings.Join(changed, ", "), 2*maxNoticeText)
+		return htmlClipped(strings.Join(changed, ", "), 2*maxNoticeText)
 	}
-	return fmt.Sprintf("%s and %d more", inlineClipped(strings.Join(changed[:shown], ", "), 2*maxNoticeText), len(changed)-shown)
+	return fmt.Sprintf("%s and %d more", htmlClipped(strings.Join(changed[:shown], ", "), 2*maxNoticeText), len(changed)-shown)
 }

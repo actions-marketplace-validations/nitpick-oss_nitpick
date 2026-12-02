@@ -2,6 +2,7 @@ package review
 
 import (
 	"fmt"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -53,9 +54,41 @@ func clipText(s string, n int) string {
 	return s[:cut] + mark
 }
 
-// inlineClipped is inline for text that has to stay short: flattened, escaped, then cut. It
-// cuts last because escaping makes text longer, and the bound is on what is published.
-func inlineClipped(s string, n int) string { return clipText(inline(s), n) }
+// The helpers below bound the published text to n bytes and escape it, in that order of
+// authority: the raw value is cut first, so the cut never lands inside an entity, a backslash
+// pair or a code fence, and the longest raw prefix whose escaped form fits n is the one kept.
+// Escaping can make text five times longer, so cutting the raw value to n and escaping after
+// would publish up to 5n, and every per-notice ceiling would stop meaning anything.
+
+// fitEscaped returns esc of the longest prefix of s that, with the cut mark, fits n bytes.
+func fitEscaped(s string, n int, esc func(string) string) string {
+	if out := esc(s); len(out) <= n {
+		return out
+	}
+	r := []rune(s)
+	lo, hi := 0, len(r)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if len(esc(string(r[:mid])+"…")) <= n {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return esc(string(r[:lo]) + "…")
+}
+
+// textClipped is md.Text for prose that has to stay short.
+func textClipped(s string, n int) string { return fitEscaped(s, n, md.Text) }
+
+// literalClipped is md.Literal for text a diff supplied that has to stay short.
+func literalClipped(s string, n int) string { return fitEscaped(s, n, md.Literal) }
+
+// htmlClipped is md.HTML for text a diff supplied that sits in an HTML element and has to stay short.
+func htmlClipped(s string, n int) string { return fitEscaped(s, n, md.HTML) }
+
+// codeClipped is md.Code for a path or a name that has to stay short.
+func codeClipped(s string, n int) string { return fitEscaped(s, n, md.Code) }
 
 // cutLines keeps the whole lines of text that fit in limit bytes and returns how many it left
 // out. When even the first line does not fit it keeps the start of that line instead, so a

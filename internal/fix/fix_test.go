@@ -1,6 +1,7 @@
 package fix
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -272,5 +273,41 @@ func TestAFirstAttemptCarriesNoCheckOutputAndARetryCarriesTheTailOfIt(t *testing
 	}
 	if len(msg) > 2*MaxFeedback+4096 {
 		t.Errorf("the message is %d bytes: the output was not bounded", len(msg))
+	}
+}
+
+// A filename with two spaces is a different file, and a backtick in it must not close its span.
+func TestAPathWithSpacesOrBackticksIsShownWholeInTheBody(t *testing.T) {
+	path := "my dir/a  b`c.go"
+	r := Request{Findings: []Finding{{Path: path, Line: 5, Body: "x", Fingerprint: "fp`x"}}, Files: map[string]string{path: "package a\n"}}
+	res := Result{
+		Edits:   map[string]string{path: "package a // fixed\n"},
+		Skipped: map[string]string{"s  k`ip.go": "no"},
+	}
+
+	body := Body(r, res, "head01", "someone", 7)
+
+	for _, want := range []string{"- ``my dir/a  b`c.go``\n", "- ``s  k`ip.go``: no", "``my dir/a  b`c.go:5`` (``fp`x``)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the body does not show %q whole:\n%s", want, body)
+		}
+	}
+}
+
+// A span with a space at both ends is padded so the parser keeps them, and a blank name gets none.
+func TestASpacePaddedOrBlankPathIsShownWholeOrNotAtAllInTheBody(t *testing.T) {
+	r := Request{Findings: []Finding{{Path: " pad.go ", Line: 1, Body: "x", Fingerprint: "fp"}}, Files: map[string]string{" pad.go ": "package a\n"}}
+	res := Result{
+		Edits:   map[string]string{" pad.go ": "package a // fixed\n"},
+		Skipped: map[string]string{"   ": "no"},
+	}
+
+	body := Body(r, res, "head01", "someone", 7)
+
+	if !strings.Contains(body, "- `  pad.go  `\n") {
+		t.Errorf("the span of a path with a space at both ends lost them\n%s", body)
+	}
+	if regexp.MustCompile("`\\s*`").MatchString(body) {
+		t.Errorf("a blank path left an empty span\n%s", body)
 	}
 }
