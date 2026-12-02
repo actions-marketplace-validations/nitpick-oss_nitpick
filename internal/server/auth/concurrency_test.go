@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -245,6 +246,10 @@ func TestConcurrentHashesAreBounded(t *testing.T) {
 		pw.hashing <- struct{}{}
 	}
 	pw.ByAddress = &Limiter{Name: "t", Max: 1000, Window: time.Hour, Lockout: time.Hour, Keys: 100}
+	// A hash that starts is counted, so a sign-in that timed out only because the hash is slow
+	// cannot pass for one that waited.
+	var started atomic.Int32
+	pw.Users.observe = func() func() { started.Add(1); return func() {} }
 	s := newSite(t, pw)
 	client := *s.c
 	client.Timeout = 300 * time.Millisecond
@@ -262,6 +267,9 @@ func TestConcurrentHashesAreBounded(t *testing.T) {
 	}
 	if err == nil {
 		t.Error("a sign-in went ahead while every hashing slot was held")
+	}
+	if n := started.Load(); n != 0 {
+		t.Errorf("%d hash(es) started while every hashing slot was held", n)
 	}
 	// Released, the same sign-in goes through.
 	for i := 0; i < maxConcurrentHashes; i++ {
@@ -424,5 +432,32 @@ func TestALimiterThatCannotReachItsDatabaseAllowsNothing(t *testing.T) {
 	}
 	if len(told) < 2 {
 		t.Errorf("the failures were reported %d times, want each one logged: %v", len(told), told)
+	}
+}
+
+// A sign-in whose client has gone must not start a hash even when a slot is free.
+func TestASignInWhoseClientHasGoneIsNeverGivenAHashingSlot(t *testing.T) {
+	pw := newPassword(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 2000 {
+		if release, err := pw.hashSlot(ctx); err == nil || release != nil {
+			t.Fatalf("attempt %d: a cancelled request was given a hashing slot", i)
+		}
+		if len(pw.hashing) != 0 {
+			t.Fatalf("attempt %d: a refused request left a slot held", i)
+		}
+	}
+}
+
+func TestASignInWithALiveClientIsGivenAHashingSlotAndReturnsIt(t *testing.T) {
+	pw := newPassword(t)
+	release, err := pw.hashSlot(context.Background())
+	if err != nil || len(pw.hashing) != 1 {
+		t.Fatalf("err = %v, held = %d, want one held slot", err, len(pw.hashing))
+	}
+	release()
+	if len(pw.hashing) != 0 {
+		t.Error("the slot is still held after release")
 	}
 }
