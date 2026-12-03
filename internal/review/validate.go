@@ -127,6 +127,18 @@ type ExpertAnswers struct {
 	Answered int
 	// Unusable is how many of those came back in a form this tool cannot act on.
 	Unusable int
+	// Considered is how many findings the stage was handed. It is zero only when the stage did
+	// not run, so a review that was checked and decided nothing differs from one that was not
+	// checked at all.
+	Considered int
+	// ClassNotValidated is how many findings were never put to an expert because their class
+	// is not one validation.classes names. The other reasons a finding goes unasked are already
+	// said on the finding or as a stage that did not complete.
+	ClassNotValidated int
+	// Abstained is how many findings were never put to an expert because their evidence did not
+	// fit the prompt. Each says so on its own comment; this is the count the summary has, so a
+	// review where every finding abstained does not read like one with validation off.
+	Abstained int
 }
 
 // validateCounted is validateWithCoverage with the answer count the summary reports.
@@ -141,6 +153,7 @@ func (v *Validator) validateCounted(ctx context.Context, findings []Finding, cod
 	// for any of this to be measurable.
 	outcomes := make([]outcome, len(findings))
 	answered := make([]bool, len(findings))
+	skipped := 0
 
 	var (
 		wg  sync.WaitGroup
@@ -152,6 +165,7 @@ func (v *Validator) validateCounted(ctx context.Context, findings []Finding, cod
 			v.log().Debug("class is not validated; publishing unchecked",
 				"class", f.Class, "path", f.Path, "title", f.Title)
 			outcomes[i] = outcome{finding: f}
+			skipped++
 			continue
 		}
 
@@ -192,7 +206,7 @@ func (v *Validator) validateCounted(ctx context.Context, findings []Finding, cod
 			}
 		}
 	}
-	answers := ExpertAnswers{Unusable: countMalformed(outcomes)}
+	answers := ExpertAnswers{Unusable: countMalformed(outcomes), Considered: len(findings), ClassNotValidated: skipped, Abstained: countAbstained(outcomes)}
 	for _, ok := range answered {
 		if ok {
 			answers.Answered++
@@ -208,6 +222,16 @@ func (v *Validator) validateCounted(ctx context.Context, findings []Finding, cod
 	}
 	kept, overruled := applyOutcomes(outcomes)
 	return kept, overruled, failures, answers
+}
+
+func countAbstained(outcomes []outcome) int {
+	n := 0
+	for _, o := range outcomes {
+		if o.abstained != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func countMalformed(outcomes []outcome) int {
