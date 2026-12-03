@@ -7,6 +7,8 @@ import { hotspotColumns, reviewColumns, sparkScale } from '@/components/columns'
 import { useScope } from '@/components/layout/insights-controls'
 import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/stat-card'
+import { TokensChart } from '@/components/tokens-chart'
+import { UsageCard } from '@/components/usage-card'
 import { EmptyState, ErrorState } from '@/components/state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { LinkButton } from '@/components/ui/button'
@@ -16,11 +18,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useApi } from '@/hooks/use-api'
 import { useSearchState } from '@/hooks/use-search-state'
 import type { Paged } from '@/lib/api'
+import { formatCompact, formatDuration } from '@/lib/format'
 import { carry } from '@/lib/scope'
 import { SEVERITIES } from '@/lib/severity'
-import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow } from '@/lib/types'
+import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow, Usage } from '@/lib/types'
 
 const BUCKETS: Bucket[] = ['day', 'week', 'month']
+
+/** What a server that predates the usage fields is read as saying: no review reported. */
+const NO_USAGE: Usage = { token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0 }
 
 const SEV_COLOR: Record<string, string> = { critical: 'text-sev-critical-solid', error: 'text-sev-error-solid', warning: 'text-sev-warning-solid', info: 'text-sev-info-solid', nit: 'text-sev-nit-solid' }
 
@@ -40,6 +46,7 @@ export default function Overview() {
   const now = ov.data?.overview
   const before = ov.data?.prior
   const baseline = before !== undefined && !before.empty
+  const usage = now && (now.usage ?? NO_USAGE)
 
   if (ov.error && !ov.data) {
     return (
@@ -100,6 +107,22 @@ export default function Overview() {
         <StatCard label="Repositories" hint="Reviewed in the period" {...stat('repos')} />
         <StatCard label="Files with findings" hint="Distinct, per repository" {...stat('files')} />
       </section>
+      <section aria-label="Cost of the reviews" className="grid gap-4 sm:grid-cols-2">
+        <UsageCard
+          label="Tokens used"
+          value={usage && formatCompact(usage.tokens)}
+          reporting={usage?.token_reviews}
+          reviews={now?.reviews}
+          hint="Prompt and completion, over every model call"
+        />
+        <UsageCard
+          label="Average review time"
+          value={usage && usage.duration_reviews > 0 ? formatDuration(usage.duration_ms / usage.duration_reviews) : ''}
+          reporting={usage?.duration_reviews}
+          reviews={now?.reviews}
+          hint="Pipeline time, without queueing"
+        />
+      </section>
       {before?.empty && <p className="text-muted-foreground -mt-2 text-sm">No reviews came before this period, so there is nothing to compare these totals with.</p>}
 
       <Card>
@@ -117,6 +140,22 @@ export default function Overview() {
           </CardAction>
         </CardHeader>
         <CardContent>{ov.data ? <DailyChart series={ov.data.series} severities={ov.data.severities} bucket={ov.data.bucket ?? bucket} /> : <Skeleton className="h-64 w-full" />}</CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Tokens per {bucket}</CardTitle>
+          <CardDescription>Only reviews that reported their tokens are counted, and the table says how many that was.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!ov.data ? (
+            <Skeleton className="h-56 w-full" />
+          ) : (ov.data.overview.usage ?? NO_USAGE).token_reviews === 0 ? (
+            <p className="text-muted-foreground text-sm">No review in this period reported its tokens, so there is nothing to draw.</p>
+          ) : (
+            <TokensChart series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
+          )}
+        </CardContent>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
