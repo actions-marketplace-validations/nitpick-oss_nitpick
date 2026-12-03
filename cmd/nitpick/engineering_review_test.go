@@ -117,13 +117,13 @@ func TestAnIncrementalRunWithNoReReadFilesStillJudgesTheWholeChange(t *testing.T
 	}
 }
 
-// Three classifiers read the planner's skip reasons: bundle.Skip.Ordinary (nothing reviewable was
-// left unread), classifySkips in the review package (receipt wording), and the analyzer check here.
-// They do not agree, and this table is where the disagreement is written down. Analyzer coverage
-// goes partial for every reason but the two below, so a generated, binary or no-anchor skip does
-// too, although Ordinary calls those routine. #417 asks whether that is intended. Changing any
-// row is a decision about practices evidence, and this test is what makes it one.
-func TestAnalyzerCoverageGoesPartialForEverySkipReasonButIgnoredAndDeleted(t *testing.T) {
+// The analyzer check asks bundle.Skip.Ordinary like the other readers of the planner's skips, so a
+// generated, binary or no-anchor skip no longer marks linters partial (#417). The check already
+// accounts for every changed file on its own, and the linters skip a binary or no-added-line file
+// for the reason the planner did. Every reason is pinned, so moving one is a decision about
+// practices evidence. A partial row must say which skip made it partial, and a complete row must
+// be complete and not merely not partial, so silence here is the check saying it finished.
+func TestAnalyzerCoverageGoesPartialOnlyForASkipThatLeftAChangeUnread(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Linters.Enabled = []string{"golangci-lint"}
 	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
@@ -132,7 +132,7 @@ func TestAnalyzerCoverageGoesPartialForEverySkipReasonButIgnoredAndDeleted(t *te
 		partial bool
 	}{
 		{bundle.ReasonIgnored, false}, {bundle.ReasonDeleted, false},
-		{bundle.ReasonGenerated, true}, {bundle.ReasonBinary, true}, {bundle.ReasonNoChanges, true},
+		{bundle.ReasonGenerated, false}, {bundle.ReasonBinary, false}, {bundle.ReasonNoChanges, false},
 		{bundle.ReasonFileLimit, true}, {bundle.ReasonUnavailable, true}, {bundle.ReasonTooLarge, true},
 		{bundle.ReasonOverBudget, true}, {bundle.ReasonNotText, true},
 	} {
@@ -143,8 +143,27 @@ func TestAnalyzerCoverageGoesPartialForEverySkipReasonButIgnoredAndDeleted(t *te
 			t.Fatalf("setup: the check is already partial without a skip: %+v", base)
 		}
 		got := reviewAnalyzerCheck(files, report, cfg)
-		if (got.State == practices.Partial) != tc.partial {
-			t.Errorf("a skip for %q: state %v, partial want %v", tc.reason, got.State, tc.partial)
+		switch {
+		case tc.partial && (got.State != practices.Partial || got.Reason != tc.reason):
+			t.Errorf("a skip for %q: state %v reason %q, want partial because of that skip", tc.reason, got.State, got.Reason)
+		case !tc.partial && got.State != practices.Completed:
+			t.Errorf("a skip for %q: state %v, want completed", tc.reason, got.State)
 		}
+	}
+}
+
+// The design profile packs its own plan, and a packing limit there is not a linter gap. The guard is
+// pinned beside the rule it limits, with the one reason that would otherwise make the check partial.
+func TestAnalyzerCoverageIgnoresThePlanUnderTheDesignProfile(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Linters.Enabled = []string{"golangci-lint"}
+	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
+	report := &review.Report{
+		Linters:         []review.LinterStatus{{Linter: "golangci-lint", Outcome: review.LinterRan}},
+		Plan:            &bundle.Plan{Skipped: []bundle.Skip{{Path: "x", Reason: bundle.ReasonFileLimit}}},
+		DesignExecution: &review.DesignExecution{},
+	}
+	if got := reviewAnalyzerCheck(files, report, cfg); got.State != practices.Completed {
+		t.Fatalf("a design-profile packing limit marked linters %v: %+v", got.State, got)
 	}
 }
