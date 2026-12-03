@@ -56,19 +56,28 @@ or `GITHUB_ACTIONS`): there is nobody there who wrote it. Name one with
 `NITPICK_USER_CONFIG` to opt a runner in deliberately, or switch it off
 anywhere with `NITPICK_NO_USER_CONFIG=1`. `nitpick explain-config` names the
 file, the settings it supplied, and the ones this repository overruled.
-## provider and model are not stripped, and that is the residual risk
+## provider and model are not stripped, and a merged change chooses them
 
-`provider` and `model` are *not* stripped, and that is the residual risk.
-A pull request editing its own `.nitpick.yaml` cannot change the endpoint or
-the bearer token, but it can still choose which model reads the diff. Two
-consequences worth naming, because the bullet above does not cover them: it
-can point the review at a weak or free-tier model and get a quiet zero-finding
-run, and, because a router's model id *is* its routing key, it can change
-which upstream inference operator receives the code under review, including
-the whole-file bodies `review.include_full_files` sends. Neither is specific
-to `openrouter`; naming a router as the default is what makes the reachable
-set a whole catalogue rather than one vendor's. Review `.nitpick.yaml` changes
-on their own merits, exactly as you would a change to a CI workflow.
+`provider` and `model` are *not* stripped from the repository's file the way
+the keys above are, so the file that is in force chooses which model reads the
+diff. Which file is in force is decided by the next section, and for a pull
+request that edits `.nitpick.yaml` it is not the pull request's own: `provider`
+and `model` come from the base revision, or from the operator's environment when
+there is none (`config.ResolvePolicy`). On `review`, `improve`, `respond` and
+`autofix`, a pull request cannot choose the model that reviews it. The
+engineering profile of `repo-standards` is the exception, described below.
+
+What remains is a change that has been *merged*. From then on its `.nitpick.yaml`
+is the base revision, and it chooses the model for every later review. Two
+consequences are worth naming, because the keys above do not cover them: it can
+point the review at a weak or free-tier model and get a quiet zero-finding run,
+and, because a router's model id *is* its routing key, it can change which
+upstream inference operator receives the code under review, including the
+whole-file bodies `review.include_full_files` sends. Neither is specific to
+`openrouter`; naming a router as the default is what makes the reachable set a
+whole catalogue rather than one vendor's. Review `.nitpick.yaml` changes on
+their own merits, exactly as you would a change to a CI workflow.
+
 ## Automatic fixes write without a person asking
 
 `nitpick autofix` is the one path that writes to a repository with no one's request behind
@@ -145,8 +154,28 @@ three sources applied, whether that is the checkout, the base revision and the
 revision it was read at, or the defaults. It also names the config file the
 change edits, with one sentence saying why the checkout's copy was withheld. A forge that cannot name a base
 revision is not an error; policy falls back to defaults and the run says so.
-Running locally, where you wrote the file, there is no pull request and the
-checkout's config is used as written.
+Which function decides is `config.ResolvePolicy`, reached through
+`config.BasePolicy.ResolvePolicy` by every command that builds an engine
+(`review`, `full-review`, `slop` and the MCP tools), and by `improve`, `respond`
+and `autofix`. The list of changed paths is the parsed diff, with both paths of a
+rename, and a resolver that fails fails the run: it never carries on under the
+change's own file. The offline eval harness is the one caller with no resolver,
+and it reviews fixtures that have no forge. With no base to read, the defaults
+are completed from the operator's settings: the environment, and on a developer
+machine the user-level file.
+
+A run on your own machine takes the same path when the diff edits the config.
+The local provider names the base revision, the committed copy, and the edit in
+your working tree is set aside until you commit it and review against it. A run
+of those commands whose diff leaves the file alone reads it as it is on disk. A
+config passed with `-config` from outside the repository is the operator's and is
+read as written.
+
+`nitpick repo-standards -profile engineering` does not work this way. It always
+reads `.nitpick.yaml` at `-base`, and at `HEAD` when `-base` is empty, whatever
+the diff holds. On a runner `HEAD` is the pull request's merge commit, so without
+`-base` the change's own models would apply. Pass the target branch, as this
+repository's workflow does.
 
 This holds for a comment as well as for a push. `@nitpick-review` answers,
 `@nitpick-review improve` and `@nitpick-review fix` all resolve the same way, and
