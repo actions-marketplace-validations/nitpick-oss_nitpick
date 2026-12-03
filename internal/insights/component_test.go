@@ -499,3 +499,43 @@ func TestTheOverviewBucketsItsSeriesByTheBucketParameter(t *testing.T) {
 		t.Errorf("an unknown bucket got %d, want 400", code)
 	}
 }
+
+// The poster's reasons survive the trip through the submission, so the hub stores what the runner
+// printed. A report with no incomplete_reasons key still yields a stored reason when it is not
+// complete.
+func TestASubmissionCarriesItsIncompleteReasonsIntoTheReview(t *testing.T) {
+	var sub Submission
+	body := `{"repo":"acme/api","report":{"result":"error","complete":false,"findings":[],"incomplete_reasons":[{"kind":"stage","name":"triage","detail":"timeout"}]}}`
+	if err := json.Unmarshal([]byte(body), &sub); err != nil {
+		t.Fatal(err)
+	}
+	got := sub.Review("ci").Incomplete
+	if len(got) != 1 || got[0] != (IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}) {
+		t.Fatalf("reasons = %+v, want the stage entry", got)
+	}
+}
+
+func TestGetReviewReturnsWhyAnIncompleteReviewDidNotFinish(t *testing.T) {
+	ts, _ := newHub(t)
+	cs := connect(t, ts, writeSecret)
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "submit_review", Arguments: map[string]any{
+		"repo": "acme/api", "at": "2026-10-31T10:00:00Z",
+		"report": map[string]any{"result": "error", "complete": false, "findings": []map[string]any{}, "incomplete_reasons": []map[string]any{{"kind": "stage", "name": "triage", "detail": "timeout"}}},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("submit: %v %+v", err, res)
+	}
+	var kept struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &kept); err != nil || kept.ID == "" {
+		t.Fatalf("no id in %v: %v", res.Content[0], err)
+	}
+	got, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_review", Arguments: map[string]any{"id": kept.ID}})
+	if err != nil || got.IsError {
+		t.Fatalf("get_review: %v %+v", err, got)
+	}
+	if text := got.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, `"incomplete":[{"kind":"stage","name":"triage","detail":"timeout"}]`) {
+		t.Fatalf("get_review = %s", text)
+	}
+}

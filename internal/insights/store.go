@@ -17,6 +17,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -100,7 +101,11 @@ type Review struct {
 	At       time.Time `json:"at"`
 	Result   string    `json:"result"`
 	Complete bool      `json:"complete"`
-	Findings []Finding `json:"findings"`
+	// Incomplete is why Complete is false, kept with the review so the page and get_review can
+	// say what did not run. It is empty for a complete review. A review stored before this was
+	// kept has none, and that is not the same as a cause nobody recorded: see Complete.
+	Incomplete []IncompleteReason `json:"incomplete,omitempty"`
+	Findings   []Finding          `json:"findings"`
 	// Truncated is how many findings past MaxFindings were dropped.
 	Truncated int `json:"truncated,omitempty"`
 	// Withheld is how many findings were dropped before posting, and WithheldListed is
@@ -115,6 +120,60 @@ type Review struct {
 	// Every page that lists reviews decodes the body of each one in its window, and these
 	// are read only by the page of one review.
 	WithheldFindings []WithheldFinding `json:"-"`
+}
+
+// IncompleteReason is one cause of an incomplete review: a file not read, a stage that failed,
+// or practices evidence that was incomplete. Kind is one of the kinds in kinds below.
+type IncompleteReason struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// maxIncomplete bounds the list. A batch that fails can leave every file of a large change
+// unread, and the review would otherwise carry one entry per file.
+const maxIncomplete = 50
+
+var incompleteKinds = map[string]bool{"unread": true, "stage": true, "practices": true, "result": true}
+
+// cleanIncomplete keeps what can be read and shown. An unknown kind is replaced by "other", not
+// dropped, so a newer client's cause is still counted as one. The text is clipped and stripped of
+// control characters because the stage reason and practices problems come from a runner, and the
+// page prints them.
+func cleanIncomplete(in []IncompleteReason, complete bool) []IncompleteReason {
+	if complete {
+		return nil
+	}
+	out := make([]IncompleteReason, 0, min(len(in), maxIncomplete))
+	for _, r := range in {
+		if len(out) == maxIncomplete {
+			// The cut is said in the last entry, so a list of 50 is not read as all of them.
+			out[len(out)-1] = IncompleteReason{Kind: "other", Detail: fmt.Sprintf("%d more causes were not kept", len(in)-maxIncomplete+1)}
+			break
+		}
+		if !incompleteKinds[r.Kind] {
+			r.Kind = "other"
+		}
+		r.Name = limit(redact.Secrets(printable(r.Name)), 200)
+		r.Detail = limit(redact.Secrets(printable(r.Detail)), 300)
+		out = append(out, r)
+	}
+	// A review that is not complete always says why. A poster that predates the list, or one that
+	// sent none, gets an explicit entry here so the page never shows "did not finish" with no cause.
+	if len(out) == 0 {
+		out = append(out, IncompleteReason{Kind: "unknown", Detail: "the poster did not say why"})
+	}
+	return out
+}
+
+// printable drops control characters, so a reason cannot start a new line in a table cell.
+func printable(s string) string {
+	return strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == 0x2028 || c == 0x2029 {
+			return ' '
+		}
+		return c
+	}, s)
 }
 
 // Filter narrows a listing of reviews.
@@ -400,6 +459,7 @@ func clean(r Review) (Review, error) {
 	}
 	r.Findings = out
 	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
+	r.Incomplete = cleanIncomplete(r.Incomplete, r.Complete)
 	r.WithheldListed = len(r.WithheldFindings)
 	// A review built by hand may list findings and leave the count at zero. The table shows
 	// the count, so it must never be less than the list.
@@ -460,7 +520,9 @@ func cleanWithheld(in []WithheldFinding) []WithheldFinding {
 // digest identifies a review by what it says, not by when it arrived.
 func digest(r Review) string {
 	c := r
-	c.ID, c.Source = "", ""
+	// Incomplete is left out like Source: a retry of the same review that words a reason
+	// differently, or comes from a client that now sends reasons, is the same review.
+	c.ID, c.Source, c.Incomplete = "", "", nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

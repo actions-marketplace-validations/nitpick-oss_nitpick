@@ -695,3 +695,105 @@ func TestAStoredBodyThatBelongsToAnotherReviewFailsTheRead(t *testing.T) {
 		t.Error("a row whose body is another review's was read as that review")
 	}
 }
+
+func incomplete(r Review, why ...IncompleteReason) Review {
+	r.Complete, r.Incomplete = false, why
+	return r
+}
+
+func TestStoreKeepsWhyAReviewDidNotFinishAndReadsItBack(t *testing.T) {
+	s := openStore(t)
+	why := []IncompleteReason{{Kind: "stage", Name: "triage", Detail: "timeout"}, {Kind: "unread", Name: "a.go"}}
+	kept, err := s.Add(context.Background(), incomplete(review("acme/api", t0), why...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.Review(context.Background(), kept.ID)
+	if err != nil || !ok {
+		t.Fatalf("Review: found %v, err %v", ok, err)
+	}
+	if len(got.Incomplete) != 2 || got.Incomplete[0] != why[0] || got.Incomplete[1] != why[1] {
+		t.Fatalf("stored reasons = %+v, want %+v", got.Incomplete, why)
+	}
+}
+
+// cleaned runs the checks Add runs before storing, without a database, so these cases run
+// wherever the tests do.
+func cleaned(t *testing.T, r Review) Review {
+	t.Helper()
+	got, err := clean(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// Rule 10: an incomplete review with no cause from its poster stores a reason that says so,
+// because an empty list beside complete false reads as a review nobody looked into.
+func TestAnIncompleteReviewWithNoCauseStoresThatTheCauseWasNotSent(t *testing.T) {
+	got := cleaned(t, incomplete(review("acme/api", t0))).Incomplete
+	if len(got) != 1 || got[0].Kind != "unknown" {
+		t.Fatalf("reasons = %+v, want one unknown entry", got)
+	}
+}
+
+func TestACompleteReviewKeepsNoReasonsEvenIfTheyAreSent(t *testing.T) {
+	r := review("acme/api", t0)
+	r.Incomplete = []IncompleteReason{{Kind: "stage", Name: "triage"}}
+	if got := cleaned(t, r).Incomplete; len(got) != 0 {
+		t.Fatalf("a complete review kept reasons: %+v", got)
+	}
+}
+
+// The reason text comes from a runner and is printed on a page, so a token in it is scrubbed, a
+// control character cannot break a line, and the list and each entry are bounded.
+func TestStoredIncompleteReasonsAreScrubbedClippedAndBounded(t *testing.T) {
+	var why []IncompleteReason
+	for i := 0; i < maxIncomplete+20; i++ {
+		why = append(why, IncompleteReason{Kind: "unread", Name: fmt.Sprintf("f%d.go", i)})
+	}
+	why[1] = IncompleteReason{Kind: "unread", Name: "ghp_abcdefghijklmnopqrstuvwxyz0123456789\nx" + strings.Repeat("y", 500)}
+	why[2] = IncompleteReason{Kind: "stage", Detail: strings.Repeat("ab ", 96) + "ghp_abcdefghijklmnopqrstuvwxyz0123456789"}
+	// 288 bytes of filler put the clip at byte 300, 12 bytes into the token: clipped first, the redactor
+	// no longer sees a whole token and the stored text keeps "ghp_abcdefgh".
+	why[0] = IncompleteReason{Kind: "made-up", Detail: "key ghp_abcdefghijklmnopqrstuvwxyz0123456789\nnext " + strings.Repeat("x", 2000)}
+	got := cleaned(t, incomplete(review("acme/api", t0), why...)).Incomplete
+	if len(got) != maxIncomplete {
+		t.Fatalf("kept %d reasons, want %d", len(got), maxIncomplete)
+	}
+	if n := got[1].Name; strings.Contains(n, "ghp_") || strings.Contains(n, "\n") || len(n) > 200 {
+		t.Errorf("name not scrubbed or clipped: %q", n)
+	}
+	if d := got[2].Detail; strings.Contains(d, "ghp_") {
+		t.Errorf("a token cut by the clip survived: %q", d[280:])
+	}
+	if last := got[len(got)-1]; !strings.Contains(last.Detail, "more causes were not kept") {
+		t.Errorf("the cut is not stated: %+v", last)
+	}
+	first := got[0]
+	if first.Kind != "other" {
+		t.Errorf("kind = %q, want other for an unknown kind", first.Kind)
+	}
+	if strings.Contains(first.Detail, "ghp_") {
+		t.Errorf("a token survived: %q", first.Detail)
+	}
+	if strings.Contains(first.Detail, "\n") {
+		t.Errorf("a newline survived: %q", first.Detail)
+	}
+	if len(first.Detail) > 300 {
+		t.Errorf("detail is %d bytes, want at most 300", len(first.Detail))
+	}
+}
+
+func TestRewordingWhyAReviewDidNotFinishDoesNotMakeItADifferentReview(t *testing.T) {
+	a := cleaned(t, incomplete(review("acme/api", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}))
+	b := cleaned(t, incomplete(review("acme/api", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "failed"}))
+	none := cleaned(t, incomplete(review("acme/api", t0)))
+	if a.ID != b.ID || a.ID != none.ID {
+		t.Fatalf("ids differ: %s, %s, %s", a.ID, b.ID, none.ID)
+	}
+	other := cleaned(t, incomplete(review("acme/other", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}))
+	if other.ID == a.ID {
+		t.Fatal("a different repository must be a different review")
+	}
+}
