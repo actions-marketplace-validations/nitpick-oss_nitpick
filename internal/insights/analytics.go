@@ -428,6 +428,52 @@ type RepoRow struct {
 	Last     time.Time `json:"last"`
 }
 
+// LearningsRow is the overlay the newest review of a repository held. Entries is filled only when
+// one repository is asked for: a list of every repository's entries would not be bounded. Listed
+// says whether the report named its entries, which Entries alone cannot, since it is left out here.
+type LearningsRow struct {
+	Repo       string          `json:"repo"`
+	At         time.Time       `json:"at"`
+	Commit     string          `json:"commit,omitempty"`
+	Review     string          `json:"review"`
+	State      string          `json:"state"`
+	Revision   string          `json:"revision,omitempty"`
+	Digest     string          `json:"digest,omitempty"`
+	Applicable int             `json:"applicable"`
+	Retrieved  int             `json:"retrieved"`
+	Total      int             `json:"total"`
+	Listed     bool            `json:"listed"`
+	Entries    []LearningEntry `json:"entries,omitempty"`
+}
+
+// LearningsByRepo lists, for each repo with a review in the window that reported its overlay, the
+// overlay of the newest such review. A repo whose reviews reported none is absent, and the page says
+// so: it cannot tell a repo with no learnings from one whose poster predates the report.
+func (s *View) LearningsByRepo(q Query) []LearningsRow {
+	from, _ := q.window()
+	newest := map[string]Review{}
+	for _, r := range s.reviews {
+		if r.Learnings == nil || q.Repo != "" && r.Repo != q.Repo || r.At.Before(from) || r.At.After(q.Now) {
+			continue
+		}
+		if cur, ok := newest[r.Repo]; !ok || r.At.After(cur.At) {
+			newest[r.Repo] = r
+		}
+	}
+	rows := make([]LearningsRow, 0, len(newest))
+	for repo, r := range newest {
+		l := r.Learnings
+		row := LearningsRow{Repo: repo, At: r.At, Commit: r.Commit, Review: r.ID, State: l.State, Revision: l.Revision, Digest: l.Digest,
+			Applicable: l.Applicable, Retrieved: l.Retrieved, Total: l.Total, Listed: l.Entries != nil}
+		if q.Repo != "" {
+			row.Entries = l.Entries
+		}
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Repo < rows[j].Repo })
+	return rows
+}
+
 // Repos summarises each repo in the window, busiest first.
 func (s *View) Repos(q Query) []RepoRow {
 	from, _ := q.window()
