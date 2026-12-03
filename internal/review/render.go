@@ -541,12 +541,26 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 		var b strings.Builder
 		b.WriteString("\n\n<details><summary>Model claims with unsupported source locations</summary>\n\n")
 		for _, finding := range report.UnpublishedModelFindings {
-			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s</p>\n", md.Text(finding.Path), finding.Line, md.Text(finding.Title), md.Text(finding.Unresolved))
+			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s (%s)</p>\n", md.Text(finding.Path), finding.Line, md.Text(finding.Title), md.Text(finding.Unresolved), claimOrigin(finding, report.Notary))
 		}
 		b.WriteString("\n</details>\n")
 		may("claims with unsupported locations", b.String())
 	}
 	return parts
+}
+
+// claimOrigin says whether the model made a claim in this run or in an earlier review whose stored
+// answer this run served. A claim nothing in the change explains reads differently once a reader
+// knows it was made against an earlier request. A notary serves answers below the batch, where no
+// claim is marked, so a run that replayed any of them cannot say its own claims were made now.
+func claimOrigin(f Finding, notary NotaryStatus) string {
+	switch {
+	case f.TaskContext != nil && f.TaskContext.Reused:
+		return "from an earlier review's stored answer"
+	case notary.Replayed > 0:
+		return "made in this run or replayed from the notary record"
+	}
+	return "made in this run"
 }
 
 // summaryRoom is what the body may use once the header and the footer are written around it.

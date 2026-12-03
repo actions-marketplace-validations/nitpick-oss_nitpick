@@ -101,3 +101,73 @@ func TestDesignEvidenceValidatesEveryLineOfWholeFileRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestAnUnpublishedClaimSaysWhetherAnEarlierReviewMadeIt(t *testing.T) {
+	claim := func(reused bool) Finding {
+		return Finding{Path: "missing.go", Line: 9, Title: "Unsupported claim", Unresolved: "outside the source", TaskContext: &TaskContext{ID: "package:api", Reused: reused}}
+	}
+	fresh := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}}, nil, config.Defaults()).Summary
+	stored := Render(&Report{UnpublishedModelFindings: []Finding{claim(true)}}, nil, config.Defaults()).Summary
+	if !strings.Contains(fresh, "made in this run") || strings.Contains(fresh, "stored answer") {
+		t.Fatalf("a claim made in this run was not labelled so: %s", fresh)
+	}
+	if !strings.Contains(stored, "from an earlier review's stored answer") || strings.Contains(stored, "made in this run") {
+		t.Fatalf("a claim served from stored progress was not labelled so: %s", stored)
+	}
+	replayed := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}, Notary: NotaryStatus{Mode: NotaryResumed, Replayed: 2, Live: 1}}, nil, config.Defaults()).Summary
+	if !strings.Contains(replayed, "(made in this run or replayed from the notary record)") || strings.Contains(replayed, "(made in this run)") || strings.Contains(replayed, "stored answer") {
+		t.Fatalf("a run that replayed notary answers claimed its claims were made now: %s", replayed)
+	}
+	storedInReplay := Render(&Report{UnpublishedModelFindings: []Finding{claim(true)}, Notary: NotaryStatus{Mode: NotaryResumed, Replayed: 2, Live: 1}}, nil, config.Defaults()).Summary
+	if !strings.Contains(storedInReplay, "(from an earlier review's stored answer)") || strings.Contains(storedInReplay, "notary record") || strings.Contains(storedInReplay, "made in this run") {
+		t.Fatalf("a stored claim in a run that also replayed notary answers lost its stored label: %s", storedInReplay)
+	}
+	live := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}, Notary: NotaryStatus{Mode: NotaryLive, Live: 3, Recorded: 3}}, nil, config.Defaults()).Summary
+	if !strings.Contains(live, "made in this run") || strings.Contains(live, "notary record") {
+		t.Fatalf("a live notary run was not labelled as made now: %s", live)
+	}
+}
+
+func TestADesignClaimIsMarkedReusedOnlyWhenItsAnswerCameFromStoredProgress(t *testing.T) {
+	answer := `{"findings":[{"path":"app.go","line":1,"severity":"warning","class":"correctness","title":"contract failure","rationale":"caller mismatch"}]}`
+	model := &scriptedLLM{fallback: answer}
+	provider := &incrementalProvider{stubProvider: stubProvider{diff: incrementalDiff}, head: "abcdef"}
+	e := resumeEngine(t, model, provider)
+	batch := bundle.Batch{DesignTask: "package:fixture", Assessment: "task fixture", Entries: []bundle.Entry{{File: &diff.File{Path: "app.go", Kind: diff.ChangeModified}, Content: "package app\n"}}}
+
+	e.startProgress(&vcs.PullRequest{HeadSHA: "abcdef"}, nil)
+	first, err := e.analyzeBatch(t.Context(), "Review source", "", batch, false)
+	if err != nil || len(first) != 1 || first[0].TaskContext == nil {
+		t.Fatalf("setup: no design claim: %v %v", first, err)
+	}
+	if first[0].TaskContext.Reused {
+		t.Fatal("a claim the model made in this run was marked as reused")
+	}
+
+	snapshot, reusedFirst := e.progress.snapshot("abcdef")
+	if len(snapshot) == 0 || reusedFirst != 0 {
+		t.Fatalf("setup: the first run stored nothing to reuse, or reused something itself: %d bytes, reused %d", len(snapshot), reusedFirst)
+	}
+	e.startProgress(&vcs.PullRequest{HeadSHA: "abcdef"}, &vcs.PriorReview{Progress: snapshot})
+	before := model.callCount()
+	second, err := e.analyzeBatch(t.Context(), "Review source", "", batch, false)
+	if err != nil || len(second) != 1 || second[0].TaskContext == nil {
+		t.Fatalf("resumed run lost the claim: %v %v", second, err)
+	}
+	if !second[0].TaskContext.Reused || model.callCount() != before {
+		t.Fatalf("a claim served from stored progress was not marked reused: reused=%v new calls=%d", second[0].TaskContext.Reused, model.callCount()-before)
+	}
+
+	// The same prior review, a batch whose text changed: nothing stored matches it, so the model
+	// answers again and the claim is this run's, not the earlier review's.
+	changed := batch
+	changed.Entries = []bundle.Entry{{File: &diff.File{Path: "app.go", Kind: diff.ChangeModified}, Content: "package app\n\nvar changed = true\n"}}
+	before = model.callCount()
+	third, err := e.analyzeBatch(t.Context(), "Review source", "", changed, false)
+	if err != nil || len(third) != 1 || third[0].TaskContext == nil {
+		t.Fatalf("a changed batch lost its claim: %v %v", third, err)
+	}
+	if third[0].TaskContext.Reused || model.callCount() != before+1 {
+		t.Fatalf("a claim the model made again was marked as reused: reused=%v new calls=%d", third[0].TaskContext.Reused, model.callCount()-before)
+	}
+}
