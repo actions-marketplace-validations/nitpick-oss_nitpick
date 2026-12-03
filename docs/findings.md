@@ -3716,3 +3716,73 @@ shipped effort the answer fits with a tenfold margin, and a runaway that uses a 
 case issue #214 found a larger cap only lengthens. What was missing in CI was the reason the
 review failed, which `fix(review): name what made a review incomplete in the log` and the rest of
 #394 address.
+
+## A 100-file review on deepseek-v4.1-flash, at the default effort and at low (2026-12-03)
+
+Issue #214 reported that a full review of this repository on `deepseek/deepseek-v4.1-flash`
+took about 75 minutes: 554 "still waiting on the model" lines, the longest at 19m30s, 12 empty
+answers at the output cap and 10 escalations to the fallback. Its open acceptance was a full
+review that finishes with no call above the timeout. This is a review of the tree on the code
+after #254, twice. It is not a full review: `review.max_design_tasks` is 100 in this repository's
+configuration, so each run read 100 of the 1383 files, in 35 batches (1,567,150 tokens of source,
+summed from the `batch started` lines). The issue's run had 65 batches and the log does not say
+what scope it had.
+
+The tree is this repository at `9dce6f2`. The configuration is the repository's own with
+`models.default` set to `deepseek/deepseek-v4.1-flash`, a 4 minute timeout, `qwen/qwen3.8-27b` as the
+fallback and `review.concurrency` 4, run as `nitpick full-review -no-linters`. One run per arm,
+the second straight after the first.
+
+| | default effort | `reasoning: low` |
+|---|---:|---:|
+| wall time | 16m08s | 13m15s |
+| batches whose first call hit the cap with empty content | 31 of 35 | 30 of 35 |
+| those that answered on the reasoning-off retry | 31 | 30 |
+| first call, seconds to the empty answer: least, median, most | 47, 65, 150 | 52, 87, 114 |
+| call time spent in those first calls, all four workers | 2,406 s | 2,628 s |
+| reasoning tokens in those calls: least, median | 12,991 and 16,384 | 11,733 and 16,384 |
+| "still waiting" lines, and the longest wait | 81, 150 s | 76, 90 s |
+| calls that timed out, and escalations to the fallback | 0, 0 | 0, 0 |
+| findings reported | 116 | 86 |
+
+What this shows:
+
+- The symptom in the issue does not reproduce on current code for a review of this size. Both
+  took 13 to 16 minutes against about 75, with no first call over 150 seconds, no timeout and no
+  fallback, and every capped batch was answered by the retry with reasoning off. That is consistent
+  with #254, which was not run before and after on one tree here. The scopes differ (100 files in 35
+  batches here, 65 batches there), so the two times are not a like-for-like speed-up.
+- Most of the time is still the first call. 30 or 31 of 35 batches spent 47 to 150 seconds
+  emitting 16,384 reasoning tokens before the retry, 40 to 44 minutes of call time spread over four
+  workers, which is 10 to 11 minutes of the wall time. `reasoning: low` did not bound that: the
+  median call spent 16,384 of 16,384 tokens on reasoning in both arms. Whether the effort was
+  ignored or applied and still not enough is not shown, and the section on DeepSeek V4 Flash above
+  records both an upstream that ignored it and one that gave 30,000 to 40,000 reasoning tokens at it.
+
+What it does not show:
+
+- Recall. Neither run measures what the reviews found against known defects. The 116 and 86
+  findings are not a recall proxy: they come from different triage outcomes (the first run's
+  triage failed on invalid JSON and published its findings untriaged, the second's triage ran and
+  ignored 9 merges into findings that were not in the list), so the two counts were not post-processed
+  alike. The planted-defect table in the section "DeepSeek V4 Flash on OpenRouter thinks past the
+  timeout" is the recall measurement, taken on other fixtures and with the reasoning-off setting,
+  which is not the shipped path of a first call at the default followed by a retry with it off.
+- The other 1283 files. Nothing here says a review of the whole tree takes the same time.
+- Whether the three minutes between the arms is real. It is one run each.
+- How long the retries took. The log records that a retry answered and not how long it took, so
+  nothing here says the retry is cheap.
+- The cost. The ledger did not meter these runs and no dollar figure is given.
+- Which upstream answered. The logs do not record it.
+- The timeout path. The longest first call was 150 seconds against a 4 minute timeout, so nothing
+  here exercises it. Resume was disabled in both runs, so no earlier answer was reused.
+
+Both runs exited 2. That is the engineering-practices gate, which reported `linters: required check
+is partial` (the runs skipped the linters) and `commits: required check is unavailable`, and
+not a model failure.
+
+The defaults stay. The cap, `retry_max_tokens` and the effort are unchanged. What the evidence
+supports is a bounded review on current code and a first call that still spends a minute or two at
+the cap on this model, which no setting tried here removes. Whether to send the first call with
+reasoning off is a trade against the recall that setting lost in the earlier table, and this
+section does not settle it.
