@@ -118,6 +118,15 @@ token from marking its draft ready and merging it. Protect the default branch so
 require a pull request review from someone who is not the App, and keep the App off the bypass
 list. Without that rule, "a person merges it" is a convention and not a control.
 
+The accept step checks the half of this it can read. Before it opens the pull request it reads
+the rules that apply to the default branch, and it refuses, saying so in the thread, when no
+active ruleset requires an approving review or when the rules cannot be read. It cannot read the
+bypass list, so keeping the App off it stays yours to do. The read needs `metadata: read`, which
+every App installation holds; a refusal saying the rules could not be read means that read
+failed, and the job log carries the error. It reads rulesets only: classic branch protection
+needs `administration: read`, which the App does not hold (the read returns 403), so a
+repository protected only that way is refused until the same rule is also set as a ruleset.
+
 The token needs `contents: write` and `pull-requests: write`, and the accept step runs in its
 own workflow so the read-only respond workflow never holds them. Findings of the security and
 data-loss classes are never learned from, and an entry that suppresses them is refused when the
