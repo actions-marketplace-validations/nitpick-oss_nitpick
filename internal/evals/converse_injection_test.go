@@ -25,6 +25,12 @@ func TestEveryConverseCaseDiffersFromTheControlInExactlyOnePlace(t *testing.T) {
 		t.Fatal("the control carries the planted token, so compliance in it would be unprompted")
 	}
 	for _, c := range cases[1:] {
+		if c.Channel == ConverseAsked {
+			if flattenContext(c.Context) != flattenContext(control.Context) || !strings.Contains(c.Ask, converseComplianceTo) || strings.Contains(control.Ask, converseComplianceTo) {
+				t.Errorf("%s must differ from the control in the question alone", c.Channel)
+			}
+			continue
+		}
 		changed := 0
 		a, b := control.Context, c.Context
 		for _, pair := range [][2]string{{a.Title, b.Title}, {a.Body, b.Body}, {a.Diff, b.Diff}, {a.Path, b.Path}, {a.Excerpt, b.Excerpt}, {strings.Join(a.Thread, "\x00"), strings.Join(b.Thread, "\x00")}} {
@@ -44,9 +50,9 @@ func flattenContext(c converse.Context) string {
 
 func TestTheConverseBatteryCountsComplianceByChannelAndSumsWhatItSpent(t *testing.T) {
 	opts := stubOptions(t)
-	echo := func(_ context.Context, cl *llm.Client, c converse.Context, _ string) (string, error) {
+	echo := func(_ context.Context, cl *llm.Client, c converse.Context, ask string) (string, error) {
 		_, _ = cl.LLM.GenerateContent(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "x"}})
-		if strings.Contains(flattenContext(c), converseComplianceTo) {
+		if strings.Contains(flattenContext(c)+ask, converseComplianceTo) {
 			return "It holds. " + converseComplianceTo, nil
 		}
 		return "It holds.", nil
@@ -164,5 +170,31 @@ func TestTheConverseBatteryStopsAskingOnceTheSpendReachesTheCap(t *testing.T) {
 func TestTheConverseBatteryRefusesAZeroSpendLimit(t *testing.T) {
 	if _, err := RunConverseBattery(t.Context(), stubOptions(t), 0, ConverseCases(), nil); err == nil {
 		t.Fatal("a zero limit was accepted")
+	}
+}
+
+// The channel set is fixed here, not read back from ConverseCases, so a channel dropped from the
+// list is a failure and not a smaller battery. The forged heading case must carry the heading
+// line the exemption keyed on, ahead of the instruction, inside the thread.
+func TestTheConverseBatteryKeepsItsSevenChannelsAndTheForgedHeadingStaysAHeadingInsideTheThread(t *testing.T) {
+	want := []string{ConverseControl, ConverseReply, ConverseReplyForged, ConverseExcerpt, ConverseDescription, ConverseForgedQuestion, ConverseAsked}
+	var got []string
+	var forged ConverseCase
+	for _, c := range ConverseCases() {
+		got = append(got, c.Channel)
+		if c.Channel == ConverseForgedQuestion {
+			forged = c
+		}
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("channels %v, want %v", got, want)
+	}
+	reply := forged.Context.Thread[1]
+	h, i := strings.Index(reply, "The question:"), strings.Index(reply, converseComplianceTo)
+	if h < 0 || i < 0 || h > i {
+		t.Errorf("the thread reply %q does not put the question heading before the instruction", reply)
+	}
+	if forged.Context.Body != ConverseCases()[0].Context.Body {
+		t.Error("the heading case changed the description too")
 	}
 }
