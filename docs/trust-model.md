@@ -373,11 +373,26 @@ written to files; the review and question paths run on every push and produce a
 comment. Where the answer is bytes on disk, pay it. Where the answer is a
 comment, the literal-text check is the trade that was already being made.
 
-Two things the audit found and this page does not fix. `prompt.Options.Repository`
-renders text into a system message and has no production caller, so it is a
-door nobody has opened. `instructions[].prompt` goes through `bundle.PromptSafe`,
-which stops it opening a line, but is not inside a marker; the struct comment
-that called it fenced has been corrected.
+Two things the audit looked at and this page does not change.
+`prompt.Options.Repository` renders text into a system message and has no
+production caller, so it is a door nobody has opened.
+
+`instructions[].prompt` is deliberately not inside an untrusted marker. It is the
+repository's own voice: the text comes from the accepted configuration, which is
+the base revision's when the change edits the configuration file and the
+checkout's when it leaves the file alone, and the request says so with
+"Repository instructions for this path". Fencing it as untrusted would tell the
+model to distrust the people who wrote it. What keeps it honest is where it
+comes from, not how it is wrapped. `TestTheAttackAgainstARealCheckout` has a
+pull request edit that configuration and asserts none of its text reaches the
+model in the repository's voice; treating the edited file as accepted turns it
+red. `bundle.PromptSafe` stops an instruction opening a line of its own.
+
+Two limits follow. Trust in these instructions is trust in the repository's merge
+process: once a change that edits `.nitpick.yaml` is merged, its text is the
+accepted voice for the next review. And an operator's `-instruction` is likewise
+unfenced, trusted because the invoker supplies it on the command line, not
+because it was read from a revision, and the test does not cover it.
 
 ## Line directives rewrite analyzer positions
 
