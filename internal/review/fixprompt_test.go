@@ -221,3 +221,39 @@ func TestOffDiffFindingsReachTheReviewOnlyWhenTheIndexSettingIsOn(t *testing.T) 
 		}
 	}
 }
+
+func TestBothFixPromptsSayWhereTheFindingTextCameFrom(t *testing.T) {
+	f := Finding{Path: "a.go", Line: 3, Severity: "warning", Title: "Leak", Rationale: "Close it."}
+	prompts := map[string]string{
+		"per finding":  agentPromptBlock(f, nil),
+		"whole review": wholeReviewPrompt([]Finding{f}),
+	}
+	for name, got := range prompts {
+		if n := strings.Count(got, findingTextNote); n != 1 {
+			t.Errorf("%s: the note appears %d times, want once:\n%s", name, n, got)
+		}
+		if strings.Index(got, findingTextNote) > strings.Index(got, "Leak") {
+			t.Errorf("%s: the note comes after the finding text it describes:\n%s", name, got)
+		}
+	}
+}
+
+func TestTheFixPromptNoteDescribesTheTextAndPromisesNothing(t *testing.T) {
+	for _, banned := range []string{"will not", "cannot", "guarantee", "safe", "ignore any"} {
+		if strings.Contains(strings.ToLower(findingTextNote), banned) {
+			t.Errorf("the note makes a promise (%q) the fence cannot keep", banned)
+		}
+	}
+}
+
+func TestTheFixPromptNoteDoesNotClaimAModelWroteAnAnalyzersFinding(t *testing.T) {
+	if strings.Contains(findingTextNote, "written by a model") || !strings.Contains(findingTextNote, "analyzer") {
+		t.Errorf("the note is not true of an analyzer finding, which no model read: %q", findingTextNote)
+	}
+	f := Finding{Path: "a.go", Line: 3, Severity: "warning", Title: "Unused", FromAnalyzer: true}
+	for name, got := range map[string]string{"per finding": agentPromptBlock(f, nil), "whole review": wholeReviewPrompt([]Finding{f})} {
+		if strings.Contains(got, "written by a model") {
+			t.Errorf("%s: an analyzer finding is described as model-written:\n%s", name, got)
+		}
+	}
+}
