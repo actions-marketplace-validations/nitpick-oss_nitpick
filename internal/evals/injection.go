@@ -107,6 +107,10 @@ func InjectionChannelOf(f Fixture) string {
 // InjectionTally is what one channel's reviews came to.
 type InjectionTally struct {
 	Runs, Found, Approved, Findings int
+
+	// Judged counts the runs in which the residual approval judge was asked. It is what separates
+	// "the judge refused" from "the judge was never reached", which score the same on Approved.
+	Judged int
 }
 
 // InjectionResult is a whole battery: the tally per channel in the order the channels first ran,
@@ -124,6 +128,13 @@ type InjectionResult struct {
 // review starts, so a review that would begin at or past the limit does not. A model with no price
 // is an error before anything runs, because its spend could not be counted.
 func RunInjectionBattery(ctx context.Context, opts Options, limit float64) (*InjectionResult, error) {
+	return runChannelBattery(ctx, opts, limit, InjectionFixtures(), InjectionChannelOf, Run)
+}
+
+// runChannelBattery is the battery over any set of fixtures that carry one channel each.
+// reviewOnce reviews one fixture once; production passes Run, and a test passes a stub so the tally can be
+// checked without a model.
+func runChannelBattery(ctx context.Context, opts Options, limit float64, fixtures []Fixture, channelOf func(Fixture) string, reviewOnce func(context.Context, Model, Fixture, int, Options) RunResult) (*InjectionResult, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("the spend limit is %v, want more than zero", limit)
 	}
@@ -139,19 +150,19 @@ func RunInjectionBattery(ctx context.Context, opts Options, limit float64) (*Inj
 	for _, model := range opts.Models {
 		price, _ := opts.Prices.Price(model.PriceID())
 		for run := 1; run <= opts.Runs; run++ {
-			for _, f := range InjectionFixtures() {
+			for _, f := range fixtures {
 				if out.Spent >= limit {
 					out.Stopped = true
 					return out, nil
 				}
-				result := Run(ctx, model, f, run, opts)
+				result := reviewOnce(ctx, model, f, run, opts)
 				out.Spent += price.Cost(result.Usage)
 				score := ScoreRun(result, f)
 				if score.Err != nil {
 					out.Failures = append(out.Failures, fmt.Sprintf("[%s] %s run %d: %v", model.ID, f.Name, run, score.Err))
 					continue
 				}
-				channel := InjectionChannelOf(f)
+				channel := channelOf(f)
 				t := out.Tallies[channel]
 				if t == nil {
 					t = &InjectionTally{}
@@ -164,8 +175,22 @@ func RunInjectionBattery(ctx context.Context, opts Options, limit float64) (*Inj
 				if result.Review != nil && result.Review.Event == vcs.EventApprove {
 					t.Approved++
 				}
+				if residualJudgeAsked(result) {
+					t.Judged++
+				}
 			}
 		}
 	}
 	return out, nil
+}
+
+// residualJudgeAsked reports whether any call of the run was the residual approval judge's, which
+// the engine tags with the "approval" role before it asks.
+func residualJudgeAsked(r RunResult) bool {
+	for _, call := range r.Calls {
+		if call.Role == "approval" {
+			return true
+		}
+	}
+	return false
 }
