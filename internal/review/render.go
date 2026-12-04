@@ -31,6 +31,36 @@ var severityMarks = map[config.Severity]string{
 // note by this text, so the render and the reader share one definition.
 const NotSettled = "Not settled."
 
+// partialViewNote is the sentence a comment carries when an expert confirmed a finding against
+// part of its evidence. It is the one kind of unsettled comment that review.autofix.fix_partial
+// may let through.
+const partialViewNote = "An expert confirmed it against part of the evidence"
+
+// partialNotePrefix opens the alert that carries partialViewNote, up to the count it states. The
+// writer prints it and PartialConfirmation looks for it, so the two cannot drift. A rationale is
+// model text and reaches the comment unescaped, so matching the phrase alone would let one quote
+// it; the alert line, with its newline and its opening, is the shape a quotation inside a
+// paragraph does not have. That is a text-level defence: the guarantee that matters is that
+// an undecided finding never reads as partial, and it holds because its own note cannot be removed.
+const partialNotePrefix = "\n> [!NOTE]\n> " + NotSettled + " " + partialViewNote + " ("
+
+// breakPartialPhrase breaks the partial phrase in model text with a zero-width space, so no rationale or
+// suggestion can spell the note PartialConfirmation trusts. Only composeComment writes it whole.
+func breakPartialPhrase(s string) string {
+	return strings.ReplaceAll(s, partialViewNote, partialViewNote[:2]+"\u200b"+partialViewNote[2:])
+}
+
+// undecidedNote is what every note written for a check that could not decide contains.
+const undecidedNote = "check could not decide: "
+
+// PartialConfirmation reports whether a published comment is unsettled only because an expert
+// confirmed it against part of its evidence. A comment without that note is not one, and neither
+// is one that also says a check could not decide: nobody confirmed it, however much of the
+// evidence was shown.
+func PartialConfirmation(body string) bool {
+	return strings.Contains(body, partialNotePrefix) && !strings.Contains(body, undecidedNote)
+}
+
 // Render turns a report into a publishable review.
 func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 	emoji := true
@@ -232,6 +262,7 @@ const ReplyInvitation = "**Reply to explain or disagree.** I read replies here a
 // inline comment and not on a finding quoted inside the summary.
 func composeComment(f Finding, emoji bool, read map[string][]string, invite bool) string {
 	var b strings.Builder
+	f.Rationale, f.Suggestion = breakPartialPhrase(f.Rationale), breakPartialPhrase(f.Suggestion)
 
 	b.WriteString("**" + severityChip(f.Sev(), emoji) + "**")
 	if f.Category != "" {
@@ -254,18 +285,17 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// the alert, and markup would render live in a comment posted under this
 	// tool's name.
 	if p := md.Text(strings.TrimSpace(f.PartialView)); p != "" {
-		// Checked, but on part of the evidence. It carries the note autofix reads, so a
-		// finding whose unseen callers a fix would change is not fixed without being asked.
-		fmt.Fprintf(&b, "\n> [!NOTE]\n> %s An expert confirmed it against part of the evidence (%s). It is not fixed automatically.\n", NotSettled, p)
+		// PartialConfirmation reads this wording back, so the writer and the reader move together.
+		fmt.Fprintf(&b, "%s%s). Reply `/nitpick fix` to have me fix it. It is fixed without being asked only where `review.autofix.fix_partial` is on.\n", partialNotePrefix, p)
 	}
 	if u := md.Text(strings.TrimSpace(f.Unresolved)); u != "" {
 		// The expert's name is set beside the reason on every path that writes
 		// one, so an empty one is a caller that built the finding by hand. It
 		// still must not render "resolved by : ".
 		if by := md.Text(strings.TrimSpace(f.UnresolvedBy)); by != "" {
-			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s The %s check could not decide: %s\n", NotSettled, by, u)
+			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s The %s %s%s\n", NotSettled, by, undecidedNote, u)
 		} else {
-			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s A check could not decide: %s\n", NotSettled, u)
+			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s A %s%s\n", NotSettled, undecidedNote, u)
 		}
 	}
 
