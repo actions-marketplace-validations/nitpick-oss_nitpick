@@ -632,6 +632,59 @@ The limit can be raised three ways, each in the audit trail:
    what was asked for, or denies (`/v1/gateway/admin/requests`). A request is decided once, and a
    person may have five waiting.
 
+A request is held to a list of fields. The reservation is made from what the request says it will cost: its
+size, its output limit and the number of answers it asks for. A field that changes the bill in a way the
+reservation cannot see would let a cap be passed by a multiple, so a field that is not on the list is
+refused with its name, and nothing is sent to the provider. The list is what nitpick's own client sends
+(sampling and token limits, `tools`, `response_format`, `reasoning`, `thinking`, the OpenRouter `provider`
+routing object and `usage`, and `service_tier`), and a test drives the client through every option it has
+and fails if one is missing. Notably not on it: `models` and `plugins`, `route` and `transforms`,
+`web_search_options`, audio `modalities`, `best_of`, and a provider's own tools (only `function` tools are
+sent on). Field names are matched as written, so `N` is not `n`.
+
+Some limits inside the fields it does let through:
+
+- `n` must be a whole number of 1 or more, and the output ceiling is counted once for each answer.
+- A request that names `max_tokens` and `max_completion_tokens` is held at the larger, and a reasoning budget
+  (`reasoning.max_tokens`, `thinking.budget_tokens`) larger than that is used, because which one a provider
+  honours is its own affair and it spends a reasoning budget from the same output.
+- `service_tier` may be `default`, `flex`, `priority` or `fast`: a tier that is named, and so priced. `auto` is
+  refused, because the account behind a provider's key can set a premium tier as its default. A premium tier is
+  held at twice the reservation.
+- An image and a file must be sent inside the request as a `data:` address (`image_url.url`, `file.file_data`),
+  and audio as base64 text (`input_audio.data`). One the provider fetches itself, by a URL or a file id, is
+  refused: a hundred bytes of address can bill thousands of tokens, and the byte count the reservation uses
+  cannot see them. A message's `content` must be a string, null, or a list in which every element is an object.
+- A message part, and the object it holds, carry only the keys they declare (a text part is `type`, `text` and
+  `cache_control`), a function tool is only `type`, `function` and `cache_control`, and a message may not carry
+  `image_url`, `file`, `audio` or a similar key of its own. A lenient provider reads a stray one as the thing it
+  names.
+- A message holds text in `content`, in a text part, and in the keys the model itself writes (`reasoning`,
+  `reasoning_content`, `reasoning_details`, `refusal`, a tool's `name` and `tool_call_id`). In any other key
+  of a message, whatever it is called, a string that begins with `http://` or `https://`, at any depth, is
+  refused, because the gateway cannot count what the provider fetches from an address. Text may begin with a
+  URL. This is not an allow-list of message keys: the client echoes assistant messages with fields that are
+  not all listed, so a message key that holds something other than an `http(s)` address, such as a
+  `file://` path or a bare host, is not stopped by it.
+- A key that appears twice in one object anywhere in the request is refused, without regard to case. Decoders
+  disagree about which of two equal keys wins, and the gateway forwards nested objects as they came.
+- `provider` routing (`only`, `order`, `max_price`) can send a call to a dearer endpoint of the same model
+  than the one the card prices. The reservation does not see that spread. The call is settled at the cost its
+  provider reports, so a cap is passed by at most one burst of such calls, and the next request counts the
+  difference. If that matters, set the model's price in Models and prices to the dearest endpoint's.
+
+A cost a provider reports as zero beside tokens it counted is charged at the card, since a call is not free
+because its provider says so.
+
+Who a cap counts is worth knowing:
+
+- A person's cap is held by whoever approved their `nitpick login`. A person who approves a sign-in for
+  another machine or another person funds that sign-in's model spend from their own cap.
+- A token made by hand on the Tokens page is its own person, named `token:` and the token's name. An
+  administrator can make several, each with the default cap. The server's own cap still binds them all.
+- A person budget matches the name exactly, such as `oidc:ana`. A misspelled name leaves the person on the
+  default budget, or on none. The Usage page lists the names that have spent.
+
 The ledger holds one row per call: who, which model, token counts, cost, where the price came from.
 It holds no prompt and no answer. `GET /v1/gateway/admin/usage` sums it by person, model and day.
 
@@ -669,6 +722,35 @@ message about the request itself, such as a prompt over the model's limit, is pa
 call the provider refused costs nothing and writes no ledger row. A call that reports no usage, or a
 stream that ends without it, is charged its reservation and the row is marked `estimated`.
 
+### Turning it off
+
+Taking `gateway` out of `components` stops the routes. Its tables stay, so turning it back on loses
+nothing, and no new gateway token is made at sign-in. A person whose configuration still says
+`server.gateway: true` then has reviews that stop and say what to run, since a review does not fall back
+to their own keys. They set `server.gateway: false` to use those keys, or sign in again once it is on.
+
+A reservation that is never answered, because the server stopped mid-call, stops counting after ten minutes
+and leaves no record. A call that outlives its reservation is still recorded. Watch the share of calls
+whose outcome is `estimated` on the Usage page: it is the calls a provider gave no usage for.
+
+### The pages in the hub
+
+With `gateway` and `access` on, an administrator sees a Model gateway group in the hub:
+
+- **Providers**: add one with its key, turn it on or off, replace a key, remove it. The key is typed into
+  a password field, sent once, and never sent back. The page lists only the last four characters of a
+  key of sixteen or more, and says when a key is still sealed under an older master key.
+- **Models and prices**: each model's price, where it came from (yours, or the catalog and the SDK
+  release it comes from), and a warning for any model with no price, which cannot be called. Emptying
+  every price field removes your price and brings back the catalog's.
+- **Budgets**: every cap with what is spent against it, what is raised, and when its window resets, and
+  the raises in force, which an administrator can end early.
+- **Requests**: what people asked for. Approve with an amount and a number of days of your own choosing,
+  or deny with a note.
+- **Usage**: spend by person, by model and by day, from the ledger.
+
+These pages and every row's actions work at a phone's width.
+
 ### On a person's machine
 
 `nitpick login -url <server>` makes the gateway token with the others and, when it did, sets
@@ -679,7 +761,9 @@ alias `openrouter:anthropic/claude-sonnet-4`, and an administrator who registere
 change to anyone's file. A model can also be written as `provider: nitpick` with the alias as `model`.
 
 - A model that names its own `api_key_env`, `api_key_keyring`, `credential_command` or `base_url` is
-  the person's own arrangement and is not taken over.
+  the person's own arrangement and is not taken over. Nor is a model of a local provider (`ollama`,
+  `llamacpp`): the server cannot reach the person's machine. To send one through the gateway, write
+  `provider: nitpick` and the alias as the `model`.
 - The token is sent to the one address the person signed in to. A key for a provider is never sent to
   the server.
 - `server.gateway` is read from the person's own file and never from a repository's. It is not read on
@@ -689,7 +773,12 @@ change to anyone's file. A model can also be written as `provider: nitpick` with
   Set `server.gateway: false` to use your own keys everywhere. A later `login` does not change a value
   you wrote.
 - A request over a cap is refused with 402, and the SDK does not retry it. The refusal says which cap,
-  what is spent, what is left, and when the window resets.
+  what is spent, what is left, and when the window resets. When every batch of a review is refused, the
+  run ends with that sentence as its error. Part of a review refused is reported as incomplete, with the
+  cap named in the log.
+- The reservation for a request that names no output limit uses the model's own ceiling, and otherwise
+  32,768 tokens, which is large. A person close to a small cap can be refused a request that would have
+  cost a fraction of that. Setting a ceiling on the model, on the Models page, lowers it.
 - `nitpick gateway status` shows the caps and what is left, and `nitpick gateway request` asks an
   administrator for more.
 

@@ -751,7 +751,9 @@ func TestRequestsAtTheCapThroughTheGatewayNeverJointlyExceedIt(t *testing.T) {
 			}()
 		}
 		deadline := time.Now().Add(20 * time.Second)
-		for refused.Load() < 5 && time.Now().Before(deadline) {
+		// Every refusal is in, and every admitted call has reached the provider. Counting only the
+		// refusals would let the check run while an admitted call was still on its way there.
+		for (refused.Load() < 5 || g.up.count() < 3) && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if held := g.up.count(); held != 3 {
@@ -955,6 +957,437 @@ func TestTheStandingShowsADefaultBudgetAndAnOwnBudgetReplacesItForItsWindow(t *t
 		raise(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 3*usd, time.Hour)
 		if st := get(); len(st) != 1 || st[0].LimitUSD != 13 || st[0].RaisedUSD != 3 {
 			t.Errorf("standing with a raise = %+v, want $13 with $3 raised", st)
+		}
+	})
+}
+
+func TestARequestThatAsksForSeveralAnswersIsHeldAtSeveralAnswers(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		// One answer of 50 tokens at $1000 per million is $0.05, and the cap is $0.10.
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.10)
+		for name, c := range map[string]struct {
+			extra map[string]any
+			want  int
+		}{
+			"no n":                  {map[string]any{"max_tokens": 50}, 200},
+			"n of one":              {map[string]any{"max_tokens": 50, "n": 1}, 200},
+			"n of three":            {map[string]any{"max_tokens": 50, "n": 3}, 402},
+			"an absurd n":           {map[string]any{"max_tokens": 50, "n": 1000000000000}, 402},
+			"best_of":               {map[string]any{"max_tokens": 50, "best_of": 3}, 400},
+			"n that is a word":      {map[string]any{"max_tokens": 50, "n": "many"}, 400},
+			"n that is a string":    {map[string]any{"max_tokens": 50, "n": "3"}, 400},
+			"n that is a decimal":   {map[string]any{"max_tokens": 50, "n": 2.5}, 400},
+			"n of zero":             {map[string]any{"max_tokens": 50, "n": 0}, 400},
+			"a priority tier":       {map[string]any{"max_tokens": 50, "service_tier": "priority"}, 200},
+			"a priority tier and n": {map[string]any{"max_tokens": 50, "service_tier": "priority", "n": 2}, 402},
+		} {
+			before := g.up.count()
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", c.extra))
+			if code != c.want {
+				t.Errorf("%s: %d %s, want %d", name, code, body, c.want)
+			}
+			if c.want != 200 && g.up.count() != before {
+				t.Errorf("%s: a refused request reached the provider", name)
+			}
+			if c.want == 200 {
+				// Give the room back so the next case starts from the same cap.
+				g.rig.db.WithContext(bg).Exec("DELETE FROM gateway_ledger")
+			}
+		}
+	})
+}
+
+func TestARequestWithAFieldThatIsNotOnTheListIsRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for name, extra := range map[string]map[string]any{
+			"several models":      {"models": []string{"a", "b"}},
+			"plugins":             {"plugins": []map[string]any{{"id": "web"}}},
+			"web search option":   {"web_search_options": map[string]any{}},
+			"routing":             {"route": "fallback"},
+			"transforms":          {"transforms": []string{"middle-out"}},
+			"audio output":        {"modalities": []string{"text", "audio"}, "audio": map[string]any{"voice": "x"}},
+			"a different case":    {"N": 5},
+			"a word that is new":  {"cost_limit": 1},
+			"a bad service tier":  {"service_tier": "scale"},
+			"a bad provider key":  {"provider": map[string]any{"sort": "latency", "require_parameters": true}},
+			"a bad reasoning key": {"reasoning": map[string]any{"enabled": true, "mystery": 1}},
+		} {
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", extra))
+			if code != http.StatusBadRequest || !strings.Contains(body, `"unsupported_option"`) {
+				t.Errorf("%s: %d %s, want 400 unsupported_option", name, code, body)
+			}
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a refused field reached the provider, a hold or the ledger")
+		}
+		// What the client sends for OpenRouter goes through.
+		ok := map[string]any{"provider": map[string]any{"require_parameters": true, "only": []string{"x"}, "allow_fallbacks": false}, "reasoning": map[string]any{"enabled": false}, "usage": map[string]any{"include": true}, "service_tier": "flex"}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", ok)); code != 200 {
+			t.Errorf("the fields the client sends = %d %s, want 200", code, body)
+		}
+		// Embeddings are held to their own list.
+		if code, _, _ := g.post("/v1/gateway/embeddings", g.secret, map[string]any{"model": gatewayModel, "input": "x", "models": []string{"a"}}); code != http.StatusBadRequest {
+			t.Errorf("an embeddings request with a chat field = %d, want 400", code)
+		}
+	})
+}
+
+func TestAMessagePartThatNamesSomethingOutsideTheRequestIsRefused(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		part := func(p map[string]any) map[string]any {
+			return map[string]any{"model": gatewayModel, "messages": []map[string]any{{"role": "user", "content": []map[string]any{p}}}}
+		}
+		for name, p := range map[string]map[string]any{
+			"an image by address":  {"type": "image_url", "image_url": map[string]any{"url": "https://example.com/big.png"}},
+			"a file by id":         {"type": "file", "file": map[string]any{"file_id": "file-123"}},
+			"a file with no data":  {"type": "file", "file": map[string]any{}},
+			"audio with no data":   {"type": "input_audio", "input_audio": map[string]any{"format": "wav"}},
+			"a part of a new kind": {"type": "video_url", "video_url": map[string]any{"url": "data:video/mp4;base64,AAAA"}},
+		} {
+			if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, part(p)); code != http.StatusBadRequest || !strings.Contains(body, "unsupported_option") {
+				t.Errorf("%s: %d %s, want 400", name, code, body)
+			}
+		}
+		for name, p := range map[string]map[string]any{
+			"text":            {"type": "text", "text": "hello"},
+			"an inline image": {"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,iVBORw0KGgo="}},
+			"an inline file":  {"type": "file", "file": map[string]any{"file_data": "data:application/pdf;base64,JVBERi0="}},
+			"inline audio":    {"type": "input_audio", "input_audio": map[string]any{"data": "AAAA", "format": "wav"}},
+		} {
+			if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, part(p)); code != 200 {
+				t.Errorf("%s: %d %s, want 200", name, code, body)
+			}
+		}
+		if code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"tools": []map[string]any{{"type": "web_search_preview"}}})); code != http.StatusBadRequest {
+			t.Errorf("a provider's own tool = %d, want 400", code)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"tools": []map[string]any{{"type": "function", "function": map[string]any{"name": "f", "parameters": map[string]any{}}}}})); code != 200 {
+			t.Errorf("a function tool = %d %s, want 200", code, body)
+		}
+	})
+}
+
+func TestAReportedCostOfZeroBesideTokensThatWereUsedIsChargedAtTheCard(t *testing.T) {
+	eachGateway(t, answers(1000, 500, `,"cost":0`), cheap, func(t *databasetest.Sub, g *gwSite) {
+		g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.TotalUSD != 0.002 {
+			t.Errorf("charged $%v for a call reported as free, want the card's $0.002: a call is not free because the provider says so", rep.TotalUSD)
+		}
+		var src string
+		g.rig.db.WithContext(bg).Table("gateway_ledger").Select("price_source").Scan(&src)
+		if src == SourceReported {
+			t.Errorf("price source = %q, a zero report is not a reported cost", src)
+		}
+	})
+}
+
+func TestAPlainAnswerThatTookLongerThanTheServersWriteTimeoutIsStillDelivered(t *testing.T) {
+	slow := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, b []byte) {
+			time.Sleep(900 * time.Millisecond)
+			chatAnswer(10, 10, "")(w, r, b)
+		})
+	}
+	eachGateway(t, slow, cheap, func(t *databasetest.Sub, g *gwSite) {
+		// The gateway's handler on a server whose write timeout the answer outlasts, as a reasoning
+		// model's does on the real server's two minutes.
+		comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}})
+		ts := httptest.NewUnstartedServer(http.HandlerFunc(comp.chat))
+		ts.Config.WriteTimeout = 300 * time.Millisecond
+		ts.Start()
+		defer ts.Close()
+		req, _ := http.NewRequest("POST", ts.URL, bytes.NewReader(mustJSON(chatBody("x", nil))))
+		req.Header.Set("Authorization", "Bearer anything")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("the answer was dropped after the call was made: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != 200 || !strings.Contains(string(body), `"cost"`) {
+			t.Errorf("answer = %d %q (%v), want 200 with its cost", resp.StatusCode, body, err)
+		}
+		if count(t, g.rig, "gateway_ledger") != 1 {
+			t.Error("the call was not recorded")
+		}
+	})
+}
+
+func TestARequestIsHeldAtTheLargestOutputLimitItNames(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		// 50 tokens at $1000 per million is $0.05 and the cap is $0.10, so 100 tokens just fits and 101 does not.
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.10)
+		for name, c := range map[string]struct {
+			extra map[string]any
+			want  int
+		}{
+			"one small limit":                             {map[string]any{"max_tokens": 50}, 200},
+			"max_completion_tokens alone":                 {map[string]any{"max_completion_tokens": 50}, 200},
+			"a small one first, a huge one second":        {map[string]any{"max_completion_tokens": 1, "max_tokens": 1000000}, 402},
+			"a huge one first, a small one second":        {map[string]any{"max_completion_tokens": 1000000, "max_tokens": 1}, 402},
+			"a reasoning budget above the limit":          {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"max_tokens": 1000000}}, 402},
+			"a thinking budget above the limit":           {map[string]any{"max_tokens": 50, "thinking": map[string]any{"type": "enabled", "budget_tokens": 1000000}}, 402},
+			"a small budget does not lower a large limit": {map[string]any{"max_tokens": 150, "reasoning": map[string]any{"max_tokens": 40}}, 402},
+			"a reasoning budget inside the limit":         {map[string]any{"max_tokens": 100, "reasoning": map[string]any{"max_tokens": 40}}, 200},
+			"a reasoning budget that is not a number":     {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"max_tokens": "lots"}}, 400},
+			"a limit written in exponent form":            {map[string]any{"max_tokens": json.Number("5e6")}, 400},
+			"a limit written as a decimal":                {map[string]any{"max_tokens": json.Number("1000000.0")}, 400},
+			"a limit too long for an int":                 {map[string]any{"max_tokens": json.Number("99999999999999999999999")}, 400},
+			"the largest int":                             {map[string]any{"max_tokens": json.Number("9223372036854775807")}, 402},
+			"a limit written as a string":                 {map[string]any{"max_completion_tokens": "1000000"}, 400},
+			"a reasoning object with no budget":           {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"enabled": false}}, 200},
+		} {
+			before := g.up.count()
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", c.extra))
+			if code != c.want {
+				t.Errorf("%s: %d %s, want %d", name, code, body, c.want)
+			}
+			if c.want == 402 && g.up.count() != before {
+				t.Errorf("%s: a refused request reached the provider", name)
+			}
+			if c.want == 200 {
+				g.rig.db.WithContext(bg).Exec("DELETE FROM gateway_ledger")
+			}
+		}
+	})
+}
+
+func TestAStreamTheProviderBreaksIsReportedAndNotTakenForAFinishedOne(t *testing.T) {
+	// One chunk longer than the relay reads in a line, which ends the scan with an error and not with an end.
+	broken := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n", strings.Repeat("x", maxStreamLine+1024))
+		})
+	}
+	eachGateway(t, broken, cheap, func(t *databasetest.Sub, g *gwSite) {
+		var mu sync.Mutex
+		var ops []string
+		g.rig.store.OnError = func(op string, _ error) {
+			mu.Lock()
+			ops = append(ops, op)
+			mu.Unlock()
+		}
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))
+		if code != 200 {
+			t.Fatalf("stream = %d", code)
+		}
+		mu.Lock()
+		logged := strings.Join(ops, "; ")
+		mu.Unlock()
+		if !strings.Contains(logged, "read the provider's stream") {
+			t.Errorf("the operator was not told the provider's stream broke; logged: %q", logged)
+		}
+		if !strings.Contains(body, `"he"`) || !strings.Contains(body, `"provider_stream_error"`) {
+			t.Errorf("the caller saw a broken stream with no error event (%d bytes): %.200s", len(body), body)
+		}
+		if strings.Contains(body, "[DONE]") {
+			t.Error("a broken stream was ended as if it had finished")
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.Estimated != 1 {
+			t.Errorf("ledger = %+v, want one estimated call: a stream that broke may have been billed", rep)
+		}
+		if count(t, g.rig, "gateway_holds") != 0 {
+			t.Error("a broken stream left a hold")
+		}
+	})
+}
+
+func TestACleanStreamIsNotGivenAnErrorEvent(t *testing.T) {
+	chunks := []string{`{"choices":[{"delta":{"content":"ok"}}]}`}
+	usage := `{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10}}`
+	eachGateway(t, sseUpstream(chunks, usage), cheap, func(t *databasetest.Sub, g *gwSite) {
+		_, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true}))
+		if strings.Contains(body, "provider_stream_error") || !strings.Contains(body, "[DONE]") {
+			t.Errorf("a clean stream = %s", body)
+		}
+	})
+}
+
+func TestTheUpstreamClientsAreSharedSoConnectionsAreReusedAndKeptApart(t *testing.T) {
+	privateA, privateB := upstreamClient(true), upstreamClient(true)
+	publicA, publicB := upstreamClient(false), upstreamClient(false)
+	if privateA != privateB || publicA != publicB {
+		t.Error("each call built a new client: no connection is ever reused and idle ones pile up")
+	}
+	if privateA == publicA {
+		t.Error("the private and public clients are one: the private one has no dial check and the other must")
+	}
+	for _, allow := range []bool{true, false} {
+		c := upstreamClient(allow)
+		if c.CheckRedirect == nil {
+			t.Errorf("a client for allowPrivate=%v follows redirects", allow)
+		}
+		tr, ok := c.Transport.(*http.Transport)
+		if !ok || tr.MaxIdleConnsPerHost < 2 || tr.DialContext == nil {
+			t.Errorf("a client for allowPrivate=%v has no connection pool: %+v", allow, c.Transport)
+		}
+	}
+}
+
+func TestACallerWhoHangsUpMidStreamIsNotReportedAsAProviderFault(t *testing.T) {
+	// Each engine gets its own channels: the test runs once for each, and a channel closed by the first
+	// run cannot be closed by the second.
+	var release, started chan struct{}
+	var chanMu sync.Mutex
+	blocking := func(tb testing.TB) *upstream {
+		tb.Helper()
+		rel, st := make(chan struct{}), make(chan struct{}, 1)
+		chanMu.Lock()
+		release, started = rel, st
+		chanMu.Unlock()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case st <- struct{}{}:
+			default:
+			}
+			select {
+			case <-rel:
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+		})
+	}
+	eachGateway(t, blocking, cheap, func(t *databasetest.Sub, g *gwSite) {
+		var mu sync.Mutex
+		var ops []string
+		g.rig.store.OnError = func(op string, _ error) {
+			mu.Lock()
+			ops = append(ops, op)
+			mu.Unlock()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, "POST", g.ts.URL+"/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))))
+		req.Header.Set("Authorization", "Bearer "+g.secret)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := g.anon.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 64)
+		if _, err := resp.Body.Read(buf); err != nil {
+			t.Fatalf("no first chunk: %v", err)
+		}
+		chanMu.Lock()
+		st, rel := started, release
+		chanMu.Unlock()
+		<-st
+		cancel() // the caller hangs up while the gateway is waiting on the provider
+		_ = resp.Body.Close()
+		deadline := time.Now().Add(15 * time.Second)
+		for count(t, g.rig, "gateway_ledger") == 0 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		close(rel)
+		if count(t, g.rig, "gateway_ledger") != 1 || count(t, g.rig, "gateway_holds") != 0 {
+			t.Fatalf("the call was not settled after the caller left: %d ledger rows, %d holds", count(t, g.rig, "gateway_ledger"), count(t, g.rig, "gateway_holds"))
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, op := range ops {
+			if strings.Contains(op, "provider's stream") {
+				t.Errorf("a caller who hung up was logged as a broken provider stream: %v", ops)
+			}
+		}
+	})
+}
+
+func TestARequestWithAKeyThatAppearsTwiceIsRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for name, js := range map[string]string{
+			"a nested duplicate": `{"model":"` + gatewayModel + `","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://e.com/a.png","url":"data:image/png;base64,AA"}}]}]}`,
+			"a top-level one":    `{"model":"` + gatewayModel + `","messages":[],"n":3,"n":1}`,
+			"one in other case":  `{"model":"` + gatewayModel + `","messages":[],"max_tokens":5,"MAX_TOKENS":9999999}`,
+		} {
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, js)
+			if code != http.StatusBadRequest || !strings.Contains(body, `"duplicate_field"`) {
+				t.Errorf("%s: %d %s, want 400 duplicate_field", name, code, body)
+			}
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a refused request reached the provider, a hold or the ledger")
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != 200 {
+			t.Errorf("an ordinary request = %d %s, want 200", code, body)
+		}
+	})
+}
+
+func TestAWriterThatCannotMoveItsDeadlineIsReportedOnceForTheAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		up     func(testing.TB) *upstream
+		extra  map[string]any
+		stream bool
+	}{
+		"a plain answer": {answers(10, 10, ""), nil, false},
+		"a stream":       {sseUpstream([]string{`{"choices":[{"delta":{"content":"a"}}]}`, `{"choices":[{"delta":{"content":"b"}}]}`, `{"choices":[{"delta":{"content":"c"}}]}`}, `{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10}}`), map[string]any{"stream": true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachGateway(t, c.up, cheap, func(t *databasetest.Sub, g *gwSite) {
+				var mu sync.Mutex
+				var ops []string
+				g.rig.store.OnError = func(op string, _ error) {
+					mu.Lock()
+					ops = append(ops, op)
+					mu.Unlock()
+				}
+				comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}})
+				// A recorder is a writer with no deadline to move, as one wrapped by a layer that hides it is.
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", c.extra))))
+				req.Header.Set("Authorization", "Bearer anything")
+				comp.chat(rec, req)
+				if rec.Code != 200 {
+					t.Fatalf("answer = %d %s", rec.Code, rec.Body.String())
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				n := 0
+				for _, op := range ops {
+					if strings.Contains(op, "extend the write deadline") {
+						n++
+					}
+				}
+				if n != 1 {
+					t.Errorf("the operator was told %d times that the deadline could not be extended, want once for the answer: %v", n, ops)
+				}
+				if count(t, g.rig, "gateway_ledger") != 1 {
+					t.Error("the call was not recorded")
+				}
+			})
+		})
+	}
+}
+
+func TestAPersonWhoAsksForMoreIsToldWhatIsWrongInASentenceWithNoKindInFrontOfIt(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for want, body := range map[string]map[string]any{
+			"the window must be one of hour, day, week or month": {"window": "year", "want_usd": 5},
+			"ask for more than $0 and at most $10000000":         {"window": "day", "want_usd": 0},
+			"an amount over $10000000 is a mistake":              {"window": "day", "want_usd": 10000001},
+		} {
+			code, out, _ := g.post("/v1/gateway/requests", g.secret, body)
+			var e struct {
+				Error struct {
+					Message string `json:"message"`
+					Code    string `json:"code"`
+				} `json:"error"`
+			}
+			if code != http.StatusBadRequest || json.Unmarshal([]byte(out), &e) != nil {
+				t.Errorf("%v: %d %s, want 400", body, code, out)
+				continue
+			}
+			if e.Error.Message != want {
+				t.Errorf("%v: message = %q, want %q", body, e.Error.Message, want)
+			}
 		}
 	})
 }

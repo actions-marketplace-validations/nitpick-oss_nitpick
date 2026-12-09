@@ -53,12 +53,33 @@ func (c Card) Cost(u Usage) Money {
 }
 
 // Estimate is the most a request can cost: every byte of it counted as an input token, which
-// is more than any tokenizer produces, plus the largest answer the model may give. A request
-// near a cap can therefore be refused when it would have fitted. That is the price of a cap
-// that holds when requests run at once.
-func (c Card) Estimate(inputBytes, maxOutput int) Money {
+// is more than any tokenizer produces, plus the largest answer the model may give, once for each
+// answer the request asks for. A request near a cap can therefore be refused when it would have
+// fitted. That is the price of a cap that holds when requests run at once. The figure never passes
+// MaxMoney, so a request that asks for an absurd number of answers is refused by the cap and does
+// not overflow.
+func (c Card) Estimate(inputBytes, maxOutput, answers int) Money {
+	if answers < 1 {
+		answers = 1
+	}
 	rate := math.Max(c.Input, c.CacheWrite)
-	return Money(math.Ceil(float64(inputBytes)*rate + float64(maxOutput)*c.Output))
+	v := math.Ceil(float64(inputBytes)*rate + float64(maxOutput)*float64(answers)*c.Output)
+	if !finite(v) || v > float64(MaxMoney) {
+		return MaxMoney
+	}
+	return Money(v)
+}
+
+// scaled multiplies an amount by a whole factor of 1 or more and holds the result to MaxMoney, so the
+// figure a reservation is made at never passes the maximum Estimate promises, whatever the factor.
+func scaled(m Money, factor int) Money {
+	if factor < 1 {
+		factor = 1
+	}
+	if m >= MaxMoney || m > MaxMoney/Money(factor) {
+		return MaxMoney
+	}
+	return m * Money(factor)
 }
 
 // Scopes a budget may have.
@@ -317,16 +338,18 @@ func (s *Store) budgetView(ctx context.Context, r budgetRow, now time.Time) (Bud
 	if err != nil {
 		return Budget{}, err
 	}
-	subject := r.Subject
-	if r.Scope == ScopeDefault {
-		subject = ""
-	}
 	db := s.db.WithContext(ctx)
 	raised, err := sumRaises(db, r.Scope, r.Subject, w, now)
 	if err != nil {
 		return Budget{}, err
 	}
-	spent, held, err := sumSpend(db, r.Scope, subject, start, now)
+	// A default budget is a limit for each person, so one figure for it is the most any one person has
+	// used. The server's total, which is what summing it as a server budget would give, is not that.
+	sum := func() (Money, Money, error) { return sumSpend(db, r.Scope, r.Subject, start, now) }
+	if r.Scope == ScopeDefault {
+		sum = func() (Money, Money, error) { return mostByOnePerson(db, start, now) }
+	}
+	spent, held, err := sum()
 	if err != nil {
 		return Budget{}, err
 	}
@@ -345,6 +368,19 @@ func sumRaises(db *gorm.DB, scope, subject string, w Window, now time.Time) (Mon
 		return 0, fmt.Errorf("add up the raises: %w", err)
 	}
 	return Money(total), nil
+}
+
+// mostByOnePerson is the most any one person has settled since start, and the most any one person has
+// held now. It is what a default budget is measured against, since that limit applies to each person.
+func mostByOnePerson(db *gorm.DB, start, now time.Time) (spent, held Money, err error) {
+	var a, b int64
+	if err = db.Raw("SELECT COALESCE(MAX(t.s), 0) FROM (SELECT SUM(cost_micro) AS s FROM gateway_ledger WHERE created_at >= ? GROUP BY subject) t", start).Scan(&a).Error; err != nil {
+		return 0, 0, fmt.Errorf("find the most one person spent: %w", err)
+	}
+	if err = db.Raw("SELECT COALESCE(MAX(t.s), 0) FROM (SELECT SUM(amount_micro) AS s FROM gateway_holds WHERE created_at >= ? AND expires_at > ? GROUP BY subject) t", start, now).Scan(&b).Error; err != nil {
+		return 0, 0, fmt.Errorf("find the most one person holds: %w", err)
+	}
+	return Money(a), Money(b), nil
 }
 
 // sumSpend is what has been settled since start and what is held now. A person's own scope
@@ -413,10 +449,12 @@ const DefaultHoldTTL = 10 * time.Minute
 // The caps that apply are every server budget and, for the person, their own budget in each window
 // or else the default for it. It returns the caps that had no room, and no hold, when it refuses.
 //
-// The budget rows and the person's row are locked before anything is summed, in a fixed order, so
-// two requests that meet at a cap take turns and the second sees the first's hold. With no caps at
-// all the request is admitted, because an administrator who set none asked for none; an error reading
-// them is not admitted.
+// The server budgets and then the person's row are locked before anything is summed, in a fixed
+// order, so two requests that meet at a cap take turns and the second sees the first's hold. The
+// person's own and default budgets are read without a lock: a change to one made while a request is
+// in flight is a limit that was valid either way, and the person's row already orders their requests.
+// With no caps at all the request is admitted, because an administrator who set none asked for none;
+// an error reading them is not admitted.
 func (s *Store) Reserve(ctx context.Context, subject string, want Money, ttl time.Duration) (Hold, []Refusal, error) {
 	if err := validSubject(subject); err != nil {
 		return Hold{}, nil, err

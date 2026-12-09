@@ -121,6 +121,8 @@ type call struct {
 	hold   Hold
 	kind   string
 	stream bool
+	// tier is how many times the standard price the request may bill, from its service tier.
+	tier int
 }
 
 func (c *Component) chat(w http.ResponseWriter, r *http.Request) { c.forward(w, r, "chat") }
@@ -145,6 +147,11 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		openAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "the request body is over the limit")
 		return
 	}
+	if key, twice := DuplicateKey(body); twice {
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "duplicate_field",
+			"the field "+quote(key)+" appears twice in one object, and a provider may read the other one")
+		return
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "bad_json", "the body is not a JSON object")
@@ -153,6 +160,11 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	var alias string
 	if json.Unmarshal(fields["model"], &alias) != nil || alias == "" {
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "no_model", "the request names no model")
+		return
+	}
+	tier, problem := CheckBody(kind, fields)
+	if problem != nil {
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "unsupported_option", problem.Message)
 		return
 	}
 	route, err := c.store.Resolve(r.Context(), alias)
@@ -171,7 +183,7 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not look up that model")
 		return
 	}
-	cl := &call{who: who, route: route, body: fields, raw: body, kind: kind}
+	cl := &call{who: who, route: route, body: fields, raw: body, kind: kind, tier: tier}
 	var stream bool
 	_ = json.Unmarshal(fields["stream"], &stream)
 	cl.stream = stream && kind == "chat"
@@ -213,20 +225,59 @@ func quote(s string) string {
 // estimate is the most the call can cost, for the reservation.
 func (c *Component) estimate(cl *call) Money {
 	if cl.kind == "embeddings" {
-		return cl.route.Price.Estimate(len(cl.raw), 0)
+		return scaled(cl.route.Price.Estimate(len(cl.raw), 0, 1), cl.tier)
 	}
+	// n answers are billed as n answers. The input is counted once, and the output once for each.
+	return scaled(cl.route.Price.Estimate(len(cl.raw), outputCeiling(cl), completions(cl.body)), cl.tier)
+}
+
+// outputCeiling is how many output tokens one answer is reserved for. A request that names a limit is
+// held to it, and one that names two (max_tokens and max_completion_tokens) to the larger, because which
+// of them a provider honours is the provider's affair. A reasoning budget that is larger still is used,
+// since a provider spends it from the same output. With none of them, the model's own ceiling applies.
+func outputCeiling(cl *call) int {
 	out := DefaultOutputCeiling
 	if cl.route.MaxOutputTokens > 0 {
 		out = cl.route.MaxOutputTokens
 	}
+	asked := 0
 	for _, k := range []string{"max_completion_tokens", "max_tokens"} {
-		var n int
-		if raw, ok := cl.body[k]; ok && json.Unmarshal(raw, &n) == nil && n > 0 {
-			out = n
-			break
+		if raw, ok := cl.body[k]; ok {
+			if n, ok := wholeNumber(raw); ok && n > asked {
+				asked = n
+			}
 		}
 	}
-	return cl.route.Price.Estimate(len(cl.raw), out)
+	if asked > 0 {
+		out = asked
+	}
+	for _, f := range [][2]string{{"reasoning", "max_tokens"}, {"thinking", "budget_tokens"}} {
+		if n := nestedInt(cl.body[f[0]], f[1]); n > out {
+			out = n
+		}
+	}
+	return out
+}
+
+// nestedInt reads a whole number from a field of an object, and 0 when it is not there or not one.
+func nestedInt(raw json.RawMessage, key string) int {
+	v, ok := nestedRaw(raw, key)
+	if !ok {
+		return 0
+	}
+	n, _ := wholeNumber(v)
+	return n
+}
+
+// completions is how many answers a request asks the provider for: its n, and at least one. CheckBody
+// has already refused an n that is not a whole number of 1 or more.
+func completions(body map[string]json.RawMessage) int {
+	if raw, ok := body["n"]; ok {
+		if n, ok := wholeNumber(raw); ok && n > 1 {
+			return n
+		}
+	}
+	return 1
 }
 
 // refuseBudget answers a request that did not fit. The status is not one the SDK retries.
@@ -306,7 +357,7 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not build the request")
 		return
 	}
-	resp, err := upstreamClient(cl.route.AllowPrivate, callTimeout).Do(req)
+	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
 	if err != nil {
 		c.store.fail("call the provider", err)
 		c.giveBack(cl)
@@ -335,11 +386,25 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 	c.settle(cl, u, cost, source, outcome)
 
 	answer = withCost(answer, cost)
+	// The server's write timeout runs from when the request was read, and a slow answer has used it
+	// up. The call was made and charged, so the answer is written under a fresh one: dropping it
+	// would charge the person and make the SDK send the request again.
+	c.extendWriteDeadline(http.NewResponseController(w), new(bool))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Nitpick-Cost-USD", fmt.Sprintf("%.6f", cost.Dollars()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(answer)
+}
+
+// extendWriteDeadline gives an answer a fresh deadline to be written in. The server's own runs from the
+// moment the request was read, and a slow call has used it up. A writer that cannot move its deadline is
+// reported once for the answer, through warned, since the answer may then be cut after the call was charged.
+func (c *Component) extendWriteDeadline(rc *http.ResponseController, warned *bool) {
+	if err := rc.SetWriteDeadline(time.Now().Add(streamIdle)); err != nil && !*warned {
+		*warned = true
+		c.store.fail("extend the write deadline of an answer", err)
+	}
 }
 
 // priced turns a usage object into what the ledger records. A reported cost is used first, then
@@ -353,7 +418,10 @@ func (c *Component) priced(cl *call, ub *usageBody) (Usage, Money, string, strin
 	if cl.kind == "embeddings" {
 		u = Usage{Input: ub.PromptTokens}
 	}
-	if m, ok := reportedCost(*ub); ok {
+	// A reported cost of zero beside tokens that were used is a provider that does not bill the
+	// gateway's account for them (a free tier, a key of the caller's own) or one that is wrong. The
+	// caps count what a call is worth, so it falls to the card.
+	if m, ok := reportedCost(*ub); ok && m > 0 {
 		return u, m, SourceReported, OutcomeOK
 	}
 	if ub.PromptTokens == 0 && ub.CompletionTokens == 0 {
