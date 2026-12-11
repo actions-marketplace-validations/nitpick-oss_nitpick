@@ -14,13 +14,14 @@ sections = {
 }
 source = Path('cmd/nitpick/main.go').read_text()
 commands = set(re.findall(r'^\s*case "([a-z][a-z-]+)"', source, re.M)) - {'help'}
-for prefix, path in (('mcp', 'cmd/nitpick/mcp.go'), ('auth', 'cmd/nitpick/auth.go'), ('learn', 'cmd/nitpick/learnings.go')):
+for prefix, path in (('mcp', 'cmd/nitpick/mcp.go'), ('auth', 'cmd/nitpick/auth.go'), ('learn', 'cmd/nitpick/learnings.go'), ('login', 'cmd/nitpick/login.go'), ('gateway', 'cmd/nitpick/gateway.go')):
     subcommands = re.findall(r'^\s*case \"([a-z][a-z-]+)\"', Path(path).read_text(), re.M)
     commands.update(f'{prefix} {subcommand}' for subcommand in subcommands)
 inherits = {'fast-review': 'review', 'deep-review': 'review', 'improve': 'review', 'repo-score': 'full-review'}
 # Flags a command inherits in the docs but deliberately does not take. improve
-# never publishes, so a notary has no posted review to certify.
-not_taken = {'improve': {'-notary', '-notary-oidc-audience', '-fresh', '-clear-by', '-require-notary'}}
+# never publishes, so a notary has no posted review to certify and the insights
+# server has no review to track.
+not_taken = {'improve': {'-notary', '-notary-oidc-audience', '-fresh', '-clear-by', '-require-notary', '-insights', '-insights-repo'}}
 errors = []
 for command in sorted(commands):
     if command not in sections:

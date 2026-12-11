@@ -51,8 +51,8 @@ remove `dry-run: true` when the configuration and results are ready to publish.
 
 ### Talking to it
 
-A comment on the pull request that starts with
-`@open-nitpick` is answered by a second workflow on `issue_comment` and
+A comment on the pull request that mentions `@nitpick-review`, or has a line
+that starts with `/nitpick`, is answered by a second workflow on `issue_comment` and
 `pull_request_review_comment` events, running the Action with
 `command: respond`:
 
@@ -70,7 +70,9 @@ permissions:
 jobs:
   respond:
     if: >-
-      (contains(github.event.comment.body, '@open-nitpick') ||
+      (contains(github.event.comment.body, '@nitpick-review') ||
+       contains(github.event.comment.body, '@open-nitpick') ||
+       contains(github.event.comment.body, '/nitpick') ||
        github.event.comment.in_reply_to_id != null) &&
       github.event.comment.user.type != 'Bot'
     runs-on: ubuntu-latest
@@ -86,11 +88,45 @@ jobs:
           api-key: ${{ secrets.OPENROUTER_API_KEY }}
 ```
 
-`@open-nitpick review` resumes the previous review, or starts one if none exists.
-`@open-nitpick restart-review` reviews the whole PR afresh. The older `re-review`
+Both triggers do the same thing: `/nitpick review` is `@nitpick-review review`.
+The slash command notifies no account, and it does not depend on the App's name.
+`nitpick respond` counts it only on a line that starts with it, outside a code
+fence, so a quoted reply or a pasted log cannot start a run. The workflow's `if:`
+is looser, a prefilter that starts a runner for any comment containing `/nitpick`
+(a link to this repository's URL does) and lets `respond` decide; it only avoids
+starting runners for unrelated comments. `@open-nitpick` is accepted for one
+release while `review.mention` is unchanged. `fix` and `apply` count only after
+exactly one space, as in `/nitpick fix`. The workflow that is allowed to write is
+chosen by a text match that sees one space and nothing else, so a fix written with
+two spaces, a tab or a line break is read as a question, which is answered and
+writes nothing.
+
+`@nitpick-review review` resumes the previous review, or starts one if none exists.
+`@nitpick-review restart-review` reviews the whole PR afresh. The older `re-review`
 and `rereview` aliases also restart.
-`@open-nitpick resolve` on an inline thread resolves it with a reply naming who
-asked. `@open-nitpick improve` runs the wider pass, below. Anything else is a
+`@nitpick-review resolve` on an inline thread resolves it with a reply naming who
+asked. `@nitpick-review improve` runs the wider pass, below.
+`@nitpick-review learn convention <reason>` or `learn false-positive <reason>`, written
+in a thread under one of the reviewer's findings, drafts a repository reference from
+the reason and posts it with the finding it applies to. It is off unless the operator
+sets `review.learnings.learn_from_replies`, it writes nothing to the repository, and
+the draft is not active. The entry's path, language and class come from the thread and
+the finding, never from the reply, and findings of the security and data-loss classes
+are not learned from.
+
+`@nitpick-review learn accept <hash>`, written in the thread of that draft by someone with
+write access, opens a draft pull request that adds the entry to
+`.nitpick/learnings/manifest.json`, with the accepter as its approver. It runs in
+`nitpick-learn.yml`, the only workflow here that can write for this. The author of the pull
+request may accept by default; an operator who wants a second person sets
+`review.learnings.require_other_accepter`. Before
+it writes, it checks that the draft comment is the one the reviewer posted and that the finding's
+class, the file and the reply's classification are the thread's. The entry is active when a
+person merges that pull request, so the default branch should require a review the App cannot
+give (see [Trust model](trust-model.md)). A manifest holds at most 100 entries, and an accept past that says so in the thread.
+An accept that arrives after `review.respond.max_per_pull_request` is spent is told so in
+the thread; every other command past the cap is dropped with a log line and no reply.
+`nitpick learn list -repository owner/repo` prints what a checkout's manifest holds. Anything else is a
 question, answered in the same thread by the
 review model with the diff, the lines around the thread, and the thread
 so far as its context; forge-authored text is fenced as untrusted, so a
@@ -113,7 +149,7 @@ Replies pass through the same gates as a mention: `review.respond.from` and
 `max_per_pull_request`. Closing a finding takes more than that. By default only
 an owner of the finding's file in CODEOWNERS, read from the base branch so the
 change cannot name itself, or the author of the pull request, may close it
-with a reply or `@open-nitpick resolve`. Other replies are read by no one and
+with a reply or `@nitpick-review resolve`. Other replies are read by no one and
 logged. A repository without CODEOWNERS, or a file no rule covers, falls back
 to `review.respond.from`. A team named as owner is checked through the
 organisation's API, which the default `GITHUB_TOKEN` cannot read; give the
@@ -145,7 +181,7 @@ which round it is on.
   that finished but skipped an oversized file is. A fast review is not. The check stays red until
   someone raises the limit in the base branch's configuration or the
   workflow's input, which is the point: the series ends where a person decides
-  whether it continues. `@open-nitpick improve` is not counted or limited.
+  whether it continues. `@nitpick-review improve` is not counted or limited.
 - `review.stop_at` (input `stop-at`, flag `-stop-at`): when nothing at or
   above that severity remains, from this run or from a thread still open
   since an earlier round, the series is `settled` and the run exits 0. A
@@ -244,6 +280,92 @@ than the repository root.
 | `analyzers` | empty | catalog names to install, comma separated; `auto` selects ones for changed languages; empty uses runner tools |
 | `command` | `review` | `review`, `fast-review`, `deep-review`, or `respond`; `deep-review` needs the repository checked out and costs about 2.5 times as much as `review` on the benchmark model |
 | `args` | none | flags passed to `review`, `fast-review` and `deep-review` |
+| `notary-url` | none | notary to replay recorded reviews from and record this one to. Needs `notary-token` or `notary-oidc-audience`. `review`, `fast-review` and `deep-review` only |
+| `notary-token` | none | token from the server's Tokens page; pass a secret |
+| `notary-oidc-audience` | none | authenticate with the job's identity token for this audience instead of a token; the job needs `permissions: id-token: write` |
+| `require-notary` | `false` | label the review UNOFFICIAL and do not post it unless a notary kept its record |
+| `fresh` | `false` | clear the notary's record for these inputs and review again; spends the saved model calls |
+| `clear-by` | token name | name kept in the record's history when `fresh` clears it |
+| `insights-url` | none | nitpick-server URL to report findings to. Needs `insights-token` |
+| `insights-token` | none | write token for the insights component; pass a secret |
+| `insights-repo` | pull request's repository | repository name to report under |
+| `observability-exporter` | none | `otlp` or `langfuse`; empty exports nothing |
+| `observability-endpoint` | none | collector base URL for `otlp`; spans go to `<endpoint>/v1/traces` |
+| `observability-headers` | none | `key=value,key=value` headers for `otlp`; pass a secret |
+| `langfuse-host` | `https://cloud.langfuse.com` | Langfuse base URL |
+| `langfuse-public-key`, `langfuse-secret-key` | none | Langfuse project keys; pass secrets |
+| `observability-capture-content` | `true` | `false` sends metadata only, with no prompt text and no answers |
+| `observability-sample-ratio` | `1` | fraction of runs exported, 0 to 1; a run is kept or dropped whole |
+| `observability-service-name` | `nitpick` | the `service.name` traces are grouped under |
+
+### The notary, insights and traces
+
+A run that spends model calls on every push can stop paying for work it has
+already done, report what it found, and show where its time and money went. All
+three read from a [nitpick server](server.md) or a collector you run, and none is
+on unless you set its URL or exporter.
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write            # only for notary-oidc-audience
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: nitpick-oss/nitpick@v1
+    with:
+      notary-url: https://np.example.com
+      notary-oidc-audience: np.example.com   # or notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}
+      insights-url: https://np.example.com
+      insights-token: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
+      observability-exporter: langfuse
+      langfuse-public-key: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      langfuse-secret-key: ${{ secrets.LANGFUSE_SECRET_KEY }}
+```
+
+- **The notary** replays a recorded review for the same inputs and keeps this
+  one, so a rerun, or a run cut off partway, asks the model only for what is
+  missing. The record is keyed by the whole resolved configuration, so keep the
+  model inputs stable between runs or replays will miss. Details are in
+  [the notary](notary.md). `require-notary` makes a review that no notary kept
+  UNOFFICIAL and withholds it. `fresh` clears the record and reviews again: use it
+  on a manual run, since on every push it throws the saving away.
+- **Insights** reports the findings so the server can show where bugs
+  concentrate. A failure to report is a warning and never fails the review.
+  See [insights](insights.md).
+- **Traces** send the run, its stages and every model request to an
+  OpenTelemetry collector or Langfuse, as described in
+  [observability](observability.md). With `observability-capture-content` left on,
+  the prompts (the diff and the files sent to the model) and the answers go to
+  the collector, with secrets redacted by pattern, which is not a guarantee. Set
+  it to `false` to send metadata only.
+
+These apply to `review`, `fast-review` and `deep-review`. `respond` and
+`autofix` build their own model clients, so they are not traced either, and
+setting a notary, insights or observability input on them logs a warning and
+does nothing. An input that cannot work, such as
+`notary-url` with no credential or `fresh` with no notary, stops the run with
+`result: error` and a message that names the input.
+
+**Pull requests from forks** get no secrets and no identity token. A run that
+has a URL but no credential logs a notice and goes ahead without that
+component, so the review still posts. Only a missing credential is forgiven:
+a malformed input is still an error.
+
+**Where configuration comes from.** The user-level config file is not read in CI,
+and a repository's own `.nitpick.yaml` may not supply the `observability`
+section, so these inputs are the only way to turn the features on. They are set
+by the workflow, which a pull request from the same repository can edit; for
+repositories that take pull requests from people you do not trust, keep the
+credentials in secrets the workflow only reaches on `pull_request_target` or on
+a trusted branch.
+
+**A workflow that already uses the server.** After `nitpick login`, `nitpick login workflow`
+writes this workflow for you (see [`login`](reference/cli.md#login)). The tokens
+`nitpick login` gives a machine are for that person's machine and are not for a repository
+secret; make CI tokens on the server's Tokens page, or authenticate with
+`notary-oidc-audience`.
 
 ### What a run does
 
@@ -350,7 +472,7 @@ unreachable.
 Analyzers, triage, validation, and approval run again over the combined results.
 Earlier findings still count, and unresolved threads still prevent approval.
 The summary reports how many model requests were reused. `review.incremental:
-false` disables reuse; `nitpick review -full` and `@open-nitpick restart-review`
+false` disables reuse; `nitpick review -full` and `@nitpick-review restart-review`
 bypass it for one run.
 
 Progress is stored in the review on GitHub, so a new Actions runner can resume.
@@ -379,6 +501,179 @@ worth knowing about: a key the pinned build does not have fails the run before
 the diff is read. Set `NITPICK_IGNORE_UNKNOWN_KEYS=1` on that workflow to
 ignore those keys and continue; see
 [Keys this version does not recognise](configuration.md#keys-this-version-does-not-recognise).
+
+## Fixing findings automatically
+
+!!! warning "Beta"
+    `nitpick autofix` is new. It writes to your repository without being asked, so try it
+    first on one repository with `-dry-run` and a small `max_findings`.
+
+`@nitpick-review fix` applies a finding when a maintainer asks. `nitpick autofix` does it
+without being asked, for the findings a policy selects. It is off, and turning it on is a
+decision to let a workflow write a branch and open a draft pull request.
+
+```yaml
+# .nitpick.yaml on the default branch
+review:
+  autofix:
+    enabled: true
+    min_severity: error        # fix errors and criticals only
+    classes: [correctness, security]
+    max_findings: 5
+    use_model: false           # only the replacement a finding already carries
+    require_checks: true       # the default: propose only what the checks passed
+    denied_paths: [internal/billing, "*.sql"]
+    fix_partial: false         # true also fixes a finding an expert confirmed on part of the evidence
+```
+
+Two things turn it on, and a pull request can supply neither. The repository variable
+`NITPICK_AUTOFIX` must be `true`, which turns on `.github/workflows/nitpick-autofix.yml`.
+That workflow runs when a review finishes, and it carries `contents: write` in a file of
+its own. And `review.autofix.enabled` must be set in the configuration on the base branch.
+A pull request that edits `.nitpick.yaml` does not change the policy it is fixed under.
+
+What a pass does, in order:
+
+1. It selects findings: at or above `min_severity`, in the listed `classes`, most severe
+   first, at most `max_findings`. Every finding it was given is either selected or
+   reported with the reason it was not. A finding whose comment says `Not settled` is
+   never selected: a check could not decide about it, or did not run, so no one has
+   confirmed it. An expert answer this tool cannot act on (a refutation or a re-rating
+   with no reason, a level that is not one, a verdict it does not know) is treated the
+   same way. The finding is kept as the reviewer wrote it and marked not settled with
+   that reason. It also blocks a residual approval. The validation stage is not
+   reported as failed, since the expert did answer; only an expert that could not be
+   reached fails the stage. The summary says how many answers this happened to, as
+   "3 of 7 expert answers could not be used", beside the notice for a stage that did not
+   complete. The 7 counts the findings an expert replied about, so a finding that was never
+   put to one is not in it. A finding on a function with so many callers that the
+   evidence does not fit the expert's prompt is checked on part of it: the finding's own file and whatever
+   else fits whole, with the expert told how many files were left out (not their names).
+   That view can corroborate the finding and cannot delete or lower it: a refutation or a
+   re-rating is kept as doubt on the comment, and a confirmation is kept with a note that
+   it rests on part of the evidence. A confirmation of that kind is not selected unless
+   `fix_partial` is on, since a fix would change the callers the expert did not see. With
+   `fix_partial: true` it is selected and the draft pull request names it and says the
+   expert saw part of the evidence. A doubt is never selected, whatever `fix_partial` is.
+   When not even the finding's own
+   file fits, no expert is asked, the comment says the check did not run, and the review
+   still completes, since a limit of the input is not a fault. Such a
+   finding also never earns a residual approval. `@nitpick-review fix all` leaves it out
+   and says how many. Replying `/nitpick fix` on its own thread applies it with a note,
+   whatever `fix_partial` is, and says when an expert saw only part of the evidence.
+2. It applies the exact replacement that a finding publishes as a suggestion, with no
+   model. Several suggestions in one file are applied from the bottom up, and two that
+   want the same lines are not both applied.
+3. With `use_model: true` it asks `models.fix` for the findings that carry no suggestion.
+4. It runs `execution.checks` in the sandbox on the whole change. A failure goes back to
+   the model, as untrusted text, up to `max_attempts` times. A change that never passes
+   is not proposed, and the output says which findings were left and why.
+5. It opens a draft pull request into the branch under review, named
+   `nitpick/fix/<pull request>-<key>` where the key comes from the findings it fixed. The
+   same findings give the same branch, so a repeat writes nothing.
+
+The write has limits that no setting removes. It never touches a pull request from a
+fork, or one that is itself a fix this tool opened, or one that is closed. It never writes
+under `.github/`, to the reviewer's own configuration, to a lock file, or to a file that
+looks like a key or a credential. It refuses a change that creates a file, that is larger
+than `max_files` or `max_changed_lines`, that is not text, that adds a line that looks
+like a credential, or that leaves a Go file that was `gofmt`-formatted unformatted or
+unparseable. A suggestion that dropped the indentation of the lines it replaces gets it
+back first, since a model often answers with the line trimmed. The review does the same
+before it publishes a suggestion. It restores only when the shape is clear: every line at
+column 0, or the outermost level repeating at column 0 as a closing brace does, and in the
+indentation characters the file uses. A suggestion whose first line is trimmed and whose
+later lines are all indented is left as written, since the text does not say whether they
+are nested or already at the file's level. For a Go file the review also runs `gofmt` on
+the suggestion as a fragment. If the lines it replaces are formatted and the suggestion
+is not, it is published as a described change with a line saying why, not as a one-click
+block. It cannot see what the whole file would look like, so it says nothing about a
+fragment that does not parse (a `case` clause), one that holds a label, lines that were
+unformatted to begin with, or lines the diff does not show. It does not compare runs of
+spaces inside a line, which `gofmt` pads to line up neighbours it cannot see, so a wrongly
+padded line passes and is left to the repository's formatting check. Autofix refuses an
+unformatted Go file outright. `denied_paths` adds to that list. At most `max_per_pull_request` fix
+branches are made for one pull request.
+
+Each fix it proposes leaves a record in the comment it posts on the pull request: the
+fingerprints of the findings it fixed, in a hidden marker. The next pass reads only the
+comments the reviewer itself wrote, and leaves a finding that has a record alone before any
+model is asked, so deleting a fix branch does not make the same fix come back. If the
+comments cannot be read, the pass stops and writes nothing.
+
+With `require_checks: true`, which is the default, an automatic fix is proposed only when
+`execution` is configured and its checks ran and passed. Set it to `false` to propose a
+change that was never run, which its pull request says plainly.
+
+`execution` is operator configuration: a repository's own `.nitpick.yaml` cannot set it,
+and its image is the checker built by `tools/execution/build.sh`, not a plain Go image.
+[Selected execution evidence](guide/execution-evidence.md) has the setup. Without it every
+pass ends `checks are required for an automatic fix and none could be run`. A check the
+sandbox could not start is reported that way too, and never sent to the implementer as a
+failure of its change.
+
+The sandbox reads at most 1,024 entries of a repository, counting each file and each
+directory. A repository with more cannot run a check at all, so with `require_checks` on
+every pass ends `checks are required for an automatic fix and none could be run`. For one
+that large, set `require_checks: false` and rely on the draft pull request's own CI: it is
+opened with the App token, so it runs the repository's workflows as any pull request does.
+nitpick's own repository is one of these.
+
+`nitpick autofix -dry-run` works out the same fix and writes nothing.
+
+### A reviewer, an implementer and a critic
+
+`models.fix` sees only the file a finding names, and the cause of a defect is often
+somewhere else. With `use_model: true` and `agentic: true`, a finding that carries no
+suggestion goes through three roles that do not share a conversation. This is the split
+deep review uses for its own findings.
+
+```yaml
+models:
+  fix: {provider: openrouter, model: vendor/implementer}
+  fix_review: {provider: openrouter, model: vendor/reviewer}   # optional, defaults to models.fix
+  fix_critic: {provider: openrouter, model: vendor/critic}     # optional, defaults to models.fix
+review:
+  autofix:
+    use_model: true
+    agentic: true
+    agent_rounds: 2      # implementer and critic, at most 4
+    agent_turns: 8       # model calls one role makes in one round, at most 20
+    add_tests: true      # the default
+```
+
+1. The reviewer reads the repository and judges each finding as `confirmed`, `refuted` or
+   `uncertain`. It also names the cause, the files that must change, and a contract: what
+   a correct fix has to satisfy, taken from doc comments, tests and callers. A finding it
+   refutes, or cannot confirm, is left alone with its reason, and no code is written for
+   it. It writes no code.
+2. The implementer writes the change, given the diagnosis and the contract. It may add one
+   regression test to an existing test file, after the tests already there. It may not
+   change or remove a line of a test file.
+3. The guards and `execution.checks` run on the change. A failure goes back to the
+   implementer with what the checks printed.
+4. The critic has not seen how the change was made. It reads the diff against the contract
+   and reads the changed files, and it accepts, sends the change back or rejects it. The
+   change is proposed only if the critic accepts. A critic that cannot run, or says
+   `accept` beside a statement it marked unmet, has not accepted.
+
+A role ends by calling one tool, which the last turn forces. A provider that refuses a forced
+tool is asked in the next weaker way (any tool, then the model's own choice), and the way that
+worked is kept. A last turn that comes back with no call, with a cut-off answer, or with one
+that does not fit the format gets one more try with reasoning off and room to finish, and
+then the role ends with an error and the findings are left unfixed.
+
+All three can read files, list directories and search, and none can write or run anything.
+They are barred from the paths the write guards refuse, because what they read goes to the
+model provider. The pull request lists what each role said under "How it was validated".
+
+An independent check is worth more than the same model reading its own work, so name a
+different model for `fix_critic` if you can. Each pass costs several model calls for each
+finding, which is why it is off.
+
+!!! warning "What this does not show"
+    Passing checks show that the tests that exist pass, and not that the fix is complete.
+    The critic is a model and can be wrong. The diff is the thing to read.
 
 ## Any other CI
 

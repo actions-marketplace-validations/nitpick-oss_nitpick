@@ -1,9 +1,33 @@
 # Notary
 
-A notary keeps the model answers of a review, so the same inputs replay them
-with no model call, and a review that was interrupted asks only for what is
-missing. It is a server, `nitpick-notary`, and a client built into
-`nitpick review`, `fast-review` and `deep-review`.
+The notary stores the model's answers to a review. Run the same review again and
+it reads the answers back instead of calling the model. Stop a review halfway and
+the next run asks only for the answers that are missing.
+
+The notary runs inside [nitpick-server](server.md). `nitpick review`,
+`fast-review` and `deep-review` reach it with a client that is built in.
+
+## Moving from nitpick-notary
+
+`nitpick-server` replaces the `nitpick-notary` command, and the notary is now a
+component of it. Nothing about records changes: the routes, the roles, the machine
+authentication and the record format and its hashing are the same. Records are
+kept in a database now and not in a directory, so a deployment gives the server a
+database (see [Where records are kept](#where-records-are-kept)) and copies the
+records it has with `nitpick-server import`.
+
+| Before | Now |
+| --- | --- |
+| `nitpick-notary -addr … -data … -token …` | `nitpick-server -addr … -database-url … -token …` |
+| `NITPICK_NOTARY_TOKENS` | the same variable |
+| image `ghcr.io/nitpick-oss/nitpick-notary` | `ghcr.io/nitpick-oss/nitpick-server` |
+| chart `oci://ghcr.io/nitpick-oss/charts/nitpick-notary` | `oci://ghcr.io/nitpick-oss/charts/nitpick-server` |
+| helm values | the same values, plus `config.*` for sign-in |
+
+The old image and chart stay on the registry and get no new versions; there is no
+pointer release under the old name. What is new is `GET /v1/records`, a paginated
+listing for the `authoritative` role, and the notary pages of the hub, described in
+[the server](server.md#the-notary-pages).
 
 ## What a record is
 
@@ -42,10 +66,48 @@ only if it finished (not truncated, not empty) and, when JSON was requested,
 only if it is JSON: otherwise a reply that failed to parse would be replayed
 forever.
 
+## Where records are kept
+
+Records are kept in a SQL database, Postgres or MySQL, named by `-database-url` or
+`NITPICK_DATABASE_URL`:
+
+```
+postgres://user:password@host:5432/nitpick?sslmode=require
+mysql://user:password@host:3306/nitpick?tls=true
+```
+
+The server creates and updates its own tables when it starts. It takes a lock for
+this, so several servers can start at once against one database. The database
+enforces every rule below, so each rule holds whichever server a request reaches.
+A server with no database URL does not start.
+
+### Moving records from a data directory
+
+An earlier server kept records as files in a directory. Copy them once, with that
+server stopped:
+
+```sh
+nitpick-server import -data-dir /var/lib/notary -database-url "$NITPICK_DATABASE_URL"
+```
+
+It prints what it did, for the records, their history and the insights reviews
+beside them:
+
+```
+notary records copied: 412, history copied: 9, already in the database: 0, skipped: 1
+  skipped notes.json
+insights reviews copied: 1830, already in the database: 0, skipped: 0
+```
+
+The import leaves a record the database already holds as it is. You can run it
+again, or run it after the new server has taken records, and it will not replace a
+newer record with an older one. It skips any file that is not a record and names it.
+It only reads the directory. It refuses a directory that a server still has open.
+
 ## Running one
 
 ```sh
-nitpick-notary -addr 127.0.0.1:8484 -data /var/lib/notary \
+nitpick-server -addr 127.0.0.1:8484 -database-url "$NITPICK_DATABASE_URL" \
   -token ci:authoritative:$CI_SECRET \
   -token dev:provisional:$DEV_SECRET \
   -token viewer:read:$VIEW_SECRET
@@ -65,7 +127,7 @@ to the log.
 ### GitHub Actions identity instead of a stored secret
 
 ```sh
-nitpick-notary -oidc-audience nitpick-notary \
+nitpick-server -oidc-audience nitpick-server \
   -oidc-allow 'authoritative:repo:acme/app:ref:refs/heads/main' \
   -oidc-allow 'provisional:repo:acme/app:*'
 ```
@@ -76,6 +138,112 @@ expired, and its subject matches an `-oidc-allow` rule. The first matching rule
 decides the role. `*` matches any run of characters, `/` and `:` included. A
 subject no rule matches is refused, so an empty list admits nobody, and the
 two flags must be given together. Static tokens keep working beside it.
+
+**Check which subject your repository signs with.** GitHub can sign a
+repository's tokens with its immutable subject, in which the names carry numeric
+ids, such as `repo:acme@1234/app@5678:ref:refs/heads/main`. A rule written with
+the plain names, `repo:acme/app:...`, then matches nothing. The server refuses the
+token like any other that no rule matches, and it logs nothing, so the symptom is
+a review that runs without the notary. Read the form your repository uses, and
+put its `sub_claim_prefix` in the rule:
+
+```sh
+gh api repos/acme/app/actions/oidc/customization/sub
+```
+
+The immutable form is the safer one to write a rule for: a repository that is
+renamed or deleted and re-created under its old name does not inherit it.
+
+## Deploying one
+
+Tokens for a deployment are given as hashes, so a configuration file or a
+Kubernetes Secret never holds a usable credential. Hash a secret with the server
+itself:
+
+```sh
+printf %s "$SECRET" | nitpick-server -hash      # sha256:<64 hex>
+```
+
+`-token name:role:sha256:<hex>` and the `NITPICK_NOTARY_TOKENS` environment
+variable (whitespace-separated entries, for a container) take that form. The
+hash is not a bearer token: presenting it is refused. A plain secret must not
+start with `sha256:`, since that prefix means the rest is a hash; one that does
+is refused at startup unless the rest is 64 hex characters. `GET /healthz` answers
+`ok` with no token, followed by a line for each component, and serves no record, and `nitpick-server -healthcheck` probes
+it, for an image with no shell.
+
+### Docker
+
+```sh
+cd deploy
+cp .env.example .env            # put token hashes in it
+docker compose up -d --build
+curl -s localhost:8484/healthz
+```
+
+The image holds the server and the hub UI and runs as an unprivileged user on a
+read-only root filesystem. The compose file starts a Postgres beside it, for which
+`.env` needs a password, and binds loopback only. The records are on the `database`
+volume.
+
+### Kubernetes
+
+```sh
+helm install nitpick oci://ghcr.io/nitpick-oss/charts/nitpick-server
+```
+
+With no values, the chart starts the server and its own Postgres (the official
+`postgres` image, one pod in a StatefulSet). It generates a database password and
+keeps it in the Secret `<release>-nitpick-server-db`. It also generates a notary
+token and prints the command to read it. You can change the rest with values:
+
+| To | Set |
+| --- | --- |
+| run more servers | `replicaCount: 3` |
+| use MySQL | `database.bundled: mysql` |
+| use a database you run | `database.bundled: none` and `externalDatabase.url`, or `externalDatabase.existingSecret` holding the URL |
+| use your own tokens | `tokens`, or `existingSecret`; `oidc.*` for GitHub Actions identity tokens |
+
+The servers keep nothing that a restart loses. A rolling update or a larger
+`replicaCount` does not move any record.
+
+The chart refuses these settings:
+
+- a token hash that is not 64 lowercase hex characters (a secret put there by mistake)
+- an unknown role
+- an unknown `database.bundled`
+- an external database together with a bundled one
+- `database.bundled: none` with no URL
+- a `replicaCount` that the database's `maxConnections` cannot serve (each server
+  opens up to 20 connections)
+
+Deleting the release keeps the database password and the volume claim. If you
+install again under the same release name, the new install uses both and finds the
+records. The `Server image` workflow publishes the image and chart to `ghcr.io` when
+a release tag is pushed.
+
+## Limits
+
+Any number of servers may share a database. A write locks the record's row. This
+keeps a partial record from replacing a complete one, and keeps the history of a
+clear, however many servers write at once. A test runs concurrent writers against
+both engines and fails if the lock is removed. The server closes a connection that is idle for 60 seconds or that takes two minutes to send a
+request, which bounds an outage from connections held open and does not stop a
+client that reconnects: put a proxy in front of it, or limit connections per
+address.
+
+A record that cannot be decoded is copied to the history table by the next write
+or clear, and reading it is an error. A store error is logged on the
+server and the client is told only that the store could not be used.
+
+A review gives the notary up after three failed writes in a row, and is then
+unofficial. The `review.jev` decision model is recorded with the rest.
+
+The hash covers the whole resolved configuration, so `-fail-on`,
+`review.concurrency` and a model's timeout or retries change it, and a record
+made under one setting is not replayed under another. Each request is also keyed
+by its own content, so a changed prompt is always asked again.
+
 
 ## Using one
 

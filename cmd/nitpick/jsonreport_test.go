@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/execution"
 	"github.com/nitpick-oss/nitpick/internal/review"
@@ -129,4 +130,118 @@ func TestAnUnknownOutputFormatIsRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid -format") {
 		t.Errorf("err = %v, want -format xml refused", err)
 	}
+}
+
+func uncheckedAndUndecided() []review.Finding {
+	return []review.Finding{
+		{Path: "a.go", Line: 1, Severity: "error", Class: "correctness", Title: "no expert ran",
+			Unresolved: "expert validation did not run: complete design evidence exceeds expert prompt token limit", UnresolvedBy: "validation"},
+		{Path: "b.go", Line: 2, Severity: "error", Class: "correctness", Title: "expert undecided",
+			Unresolved: "the expert could not tell from the code shown", UnresolvedBy: "validation"},
+		{Path: "c.go", Line: 3, Severity: "error", Class: "correctness", Title: "checked"},
+	}
+}
+
+func TestTheJSONReportSaysWhichFindingsNoExpertCheckedSoCompleteIsNotReadAsChecked(t *testing.T) {
+	var buf bytes.Buffer
+	if err := writeJSONReport(&buf, resultFindings, &review.Report{Findings: uncheckedAndUndecided()}); err != nil {
+		t.Fatal(err)
+	}
+	var got jsonReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Complete || len(got.Findings) != 3 {
+		t.Fatalf("report = complete %v, %d findings: %s", got.Complete, len(got.Findings), buf.String())
+	}
+	f := got.Findings
+	if !f[0].Unchecked || !strings.Contains(f[0].Unresolved, "did not run") {
+		t.Errorf("the finding no expert ran on is not marked: %+v", f[0])
+	}
+	if f[1].Unchecked || f[1].Unresolved == "" {
+		t.Errorf("an expert that looked and could not decide is not an unchecked finding, but it is unresolved: %+v", f[1])
+	}
+	if f[2].Unchecked || f[2].Unresolved != "" {
+		t.Errorf("a checked finding carries doubt: %+v", f[2])
+	}
+}
+
+func TestTheReviewToolSaysWhichFindingsNoExpertChecked(t *testing.T) {
+	out := reviewOut(&review.Report{Findings: uncheckedAndUndecided(), Plan: &bundle.Plan{}}, config.SeverityError)
+	if len(out.Findings) != 3 || !out.Findings[0].Unchecked || out.Findings[1].Unchecked || out.Findings[2].Unchecked {
+		t.Errorf("findings = %+v, want only the first unchecked", out.Findings)
+	}
+	if !strings.Contains(out.Findings[0].Unresolved, "did not run") || out.Findings[1].Unresolved == "" {
+		t.Errorf("the reasons were lost: %+v", out.Findings)
+	}
+}
+
+func TestTheReportsSayWhichFindingsAnExpertConfirmedOnPartOfTheEvidence(t *testing.T) {
+	partial := review.Finding{Path: "a.go", Line: 1, Severity: "error", Class: "correctness", Title: "partial", PartialView: "2 file(s) left out for length"}
+	whole := review.Finding{Path: "b.go", Line: 2, Severity: "error", Class: "correctness", Title: "whole"}
+	var buf bytes.Buffer
+	if err := writeJSONReport(&buf, resultFindings, &review.Report{Findings: []review.Finding{partial, whole}}); err != nil {
+		t.Fatal(err)
+	}
+	var got jsonReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 2 || !strings.Contains(got.Findings[0].PartialView, "2 file") || got.Findings[1].PartialView != "" {
+		t.Errorf("the JSON report does not say which finding rests on part of the evidence: %s", buf.String())
+	}
+	out := reviewOut(&review.Report{Findings: []review.Finding{partial, whole}, Plan: &bundle.Plan{}}, config.SeverityError)
+	if len(out.Findings) != 2 || !strings.Contains(out.Findings[0].PartialView, "2 file") || out.Findings[1].PartialView != "" {
+		t.Errorf("the review tool does not say which finding rests on part of the evidence: %+v", out.Findings)
+	}
+}
+
+// A report that is not complete says why, and one that is complete lists nothing. A run that
+// ended as an error with every stage and file intact has no cause in the report, so it gets a
+// "result" entry rather than an empty list beside complete false.
+func TestTheJSONReportListsWhyARunWasIncompleteAndNothingWhenItFinished(t *testing.T) {
+	decode := func(result actionResult, report *review.Report) jsonReport {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := writeJSONReport(&buf, result, report); err != nil {
+			t.Fatal(err)
+		}
+		var got jsonReport
+		if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+			t.Fatalf("not json: %v\n%s", err, buf.String())
+		}
+		if !strings.Contains(buf.String(), `"incomplete_reasons": [`) {
+			t.Errorf("incomplete_reasons must always be present:\n%s", buf.String())
+		}
+		return got
+	}
+
+	t.Run("each cause is listed", func(t *testing.T) {
+		got := decode(resultError, &review.Report{
+			Incomplete: []string{"a.go"},
+			Stages:     []review.StageStatus{{Stage: "triage", Reason: "timeout"}},
+		})
+		want := []review.IncompleteCause{{Kind: "unread", Name: "a.go"}, {Kind: "stage", Name: "triage", Detail: "timeout"}}
+		if len(got.IncompleteReasons) != len(want) || got.IncompleteReasons[0] != want[0] || got.IncompleteReasons[1] != want[1] {
+			t.Errorf("reasons = %+v, want %+v", got.IncompleteReasons, want)
+		}
+	})
+	t.Run("an error with no failed stage still has a reason", func(t *testing.T) {
+		got := decode(resultError, &review.Report{})
+		if got.Complete || len(got.IncompleteReasons) != 1 || got.IncompleteReasons[0].Kind != "result" {
+			t.Errorf("got complete=%v reasons=%+v, want one result entry", got.Complete, got.IncompleteReasons)
+		}
+	})
+	t.Run("a nil report still has a reason", func(t *testing.T) {
+		got := decode(resultError, nil)
+		if got.Complete || len(got.IncompleteReasons) != 1 {
+			t.Errorf("got complete=%v reasons=%+v, want one entry", got.Complete, got.IncompleteReasons)
+		}
+	})
+	t.Run("a finished run lists nothing", func(t *testing.T) {
+		got := decode(resultClean, &review.Report{})
+		if !got.Complete || len(got.IncompleteReasons) != 0 {
+			t.Errorf("got complete=%v reasons=%+v, want none", got.Complete, got.IncompleteReasons)
+		}
+	})
 }

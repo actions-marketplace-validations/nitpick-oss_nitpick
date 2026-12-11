@@ -73,6 +73,12 @@ func (s *scriptedLLM) GenerateContent(_ context.Context, msgs []llms.Message, _ 
 		return nil, s.err
 	}
 
+	// The triage prompt carries the claim marker as well as its own opening, so
+	// a prompt can match two keys. Map order would pick one at random; the
+	// triage key is the more specific.
+	if response, ok := s.byPrompt["triaging findings"]; ok && strings.Contains(text, "triaging findings") {
+		return &llms.Response{Content: response}, nil
+	}
 	for needle, response := range s.byPrompt {
 		if strings.Contains(text, needle) {
 			return &llms.Response{Content: response}, nil
@@ -553,6 +559,49 @@ func TestAllBatchesFailingIsAnError(t *testing.T) {
 	}
 }
 
+// A spend cap that refuses every batch is the run's error, in the server's words. The count of failed
+// batches and a pointer to the log would send a person looking for what the server already said.
+func TestAllBatchesRefusedForASpendCapReportTheRefusalAndNotAFailureCount(t *testing.T) {
+	const words = "your day budget is $10.00, $9.99 is spent or reserved and $0.01 is left; this request may cost up to $1.00. It resets at 2026-12-10 00:00 UTC. Ask an administrator for more with `nitpick gateway request`"
+	model := &scriptedLLM{err: &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "budget_exceeded", Message: words}}
+	engine := newEngine(t, model, &stubProvider{diff: engineDiff}, nil)
+
+	_, err := engine.Review(context.Background(), vcs.Ref{})
+	refusal, ok := llm.AsBudgetRefusal(err)
+	if !ok {
+		t.Fatalf("err = %v, want the budget refusal itself", err)
+	}
+	if refusal.Message != words {
+		t.Errorf("message = %q, want the server's words", refusal.Message)
+	}
+	if strings.Contains(err.Error(), "see log for details") {
+		t.Errorf("the error sends the reader to the log: %v", err)
+	}
+	if !strings.Contains(err.Error(), "nitpick gateway request") || !strings.Contains(err.Error(), "resets at") {
+		t.Errorf("the error lacks the way forward: %v", err)
+	}
+}
+
+// Only a refusal for a cap is told apart. A provider that fails for another reason keeps the plain
+// error, so a bad key is not mistaken for a spent budget.
+func TestAllBatchesFailingForAnotherReasonStillSayTheyFailed(t *testing.T) {
+	for name, apiErr := range map[string]*llms.APIError{
+		"a rate limit":   {StatusCode: 429, Type: "rate_limit_error", Code: "rate_limit_exceeded", Message: "slow down"},
+		"a provider 402": {StatusCode: 402, Type: "insufficient_quota", Code: "insufficient_quota", Message: "the provider's own quota"},
+		"a bad token":    {StatusCode: 401, Type: "authentication_error", Code: "invalid_token", Message: "no"},
+	} {
+		model := &scriptedLLM{err: apiErr}
+		engine := newEngine(t, model, &stubProvider{diff: engineDiff}, nil)
+		_, err := engine.Review(context.Background(), vcs.Ref{})
+		if err == nil || !strings.Contains(err.Error(), "batches failed") {
+			t.Errorf("%s: err = %v, want the plain failure", name, err)
+		}
+		if _, ok := llm.AsBudgetRefusal(err); ok {
+			t.Errorf("%s was taken for a spend cap", name)
+		}
+	}
+}
+
 func TestEmptyDiffPublishesNothing(t *testing.T) {
 	model := &scriptedLLM{fallback: "{}"}
 	provider := &stubProvider{diff: ""}
@@ -603,7 +652,7 @@ Binary files a/huge.bin and b/huge.bin differ
 }
 
 func TestDegradedFilesAreNotReportedAsUnreviewed(t *testing.T) {
-	// Found by running open-nitpick on its own history. A file whose content
+	// Found by running nitpick on its own history. A file whose content
 	// fetch fails is reviewed from the diff alone, but was recorded in
 	// Plan.Skipped, which the summary prints under "Files not reviewed". Claiming
 	// a reviewed file was not reviewed is the same class of error as hiding a

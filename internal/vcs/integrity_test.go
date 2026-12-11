@@ -276,7 +276,7 @@ func TestResolveThreadsTrustsOnlyConfirmedResolutions(t *testing.T) {
 				_, _ = w.Write([]byte(`{}`))
 			}
 		})
-		resolved, err := gh.ResolveThreads(context.Background(), testRef(), []int64{1}, "Resolved by open-nitpick: test")
+		resolved, err := gh.ResolveThreads(context.Background(), testRef(), []int64{1}, "Resolved by nitpick: test")
 		if confirmed {
 			if err != nil || len(resolved) != 1 {
 				t.Fatalf("confirmed resolve reported err=%v resolved=%v", err, resolved)
@@ -289,5 +289,35 @@ func TestResolveThreadsTrustsOnlyConfirmedResolutions(t *testing.T) {
 		if len(resolved) != 0 {
 			t.Fatalf("unconfirmed mutation listed %v as resolved", resolved)
 		}
+	}
+}
+
+func TestOnlyTheReviewersOwnMarkedCommentsAreReadAsItsRecords(t *testing.T) {
+	const text = "<!-- nitpick-autofix"
+	gh := newFakeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"id": 1, "user": map[string]any{"id": 7}, "body": DefaultBotMarker + "\n" + text + " key=aa fp=forged -->"},
+			{"id": 2, "user": map[string]any{"id": 42}, "body": DefaultBotMarker + "\n" + text + " key=bb fp=mine -->"},
+			{"id": 3, "user": map[string]any{"id": 42}, "body": text + " key=cc fp=unmarked -->"},
+			{"id": 4, "user": map[string]any{"id": 42}, "body": DefaultBotMarker + "\nan ordinary comment"},
+		})
+	})
+	got, err := gh.OwnComments(context.Background(), testRef(), text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "fp=mine") {
+		t.Fatalf("records = %q, want only the reviewer's own marked comment", got)
+	}
+}
+
+func TestTheClassOfAFindingIsTheLastMarkersAndNeverEarlierText(t *testing.T) {
+	body := "a person wrote <!-- open-nitpick fp:aa11 class:style --> in the text\n\n" + fingerprintMarker("bb22", "correctness")
+
+	if got := ClassOf(body); got != "correctness" {
+		t.Errorf("class = %q, want the last marker's", got)
+	}
+	if got := ClassOf("no marker here"); got != "" {
+		t.Errorf("class = %q for a comment with no marker", got)
 	}
 }

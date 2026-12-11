@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,8 +24,10 @@ import (
 	"github.com/golang-jwt/jwt/v4"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/database"
+	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
 	"github.com/nitpick-oss/nitpick/internal/notary"
-	"github.com/nitpick-oss/nitpick/internal/wire"
+	"github.com/nitpick-oss/nitpick/internal/server"
 )
 
 // fakeModel is an OpenAI-compatible endpoint that counts the requests it
@@ -36,6 +39,25 @@ type fakeModel struct {
 	// failTriage makes any request that asks for triage fail, the way a
 	// dropped connection would, so a run can be interrupted partway.
 	failTriage atomic.Bool
+	// severity is what the review finding is rated, "error" when unset. The
+	// residual approval judge only runs for findings at or below warning.
+	severity atomic.Pointer[string]
+	// seen counts requests by a marker the test asks about.
+	mu   sync.Mutex
+	seen []string
+}
+
+// callsMatching reports how many requests contained marker.
+func (m *fakeModel) callsMatching(marker string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, s := range m.seen {
+		if strings.Contains(s, marker) {
+			n++
+		}
+	}
+	return n
 }
 
 func newFakeModel(t *testing.T) *fakeModel {
@@ -45,6 +67,9 @@ func newFakeModel(t *testing.T) *fakeModel {
 		body, _ := io.ReadAll(r.Body)
 		m.calls.Add(1)
 		text := string(body)
+		m.mu.Lock()
+		m.seen = append(m.seen, text)
+		m.mu.Unlock()
 		var content string
 		switch {
 		case strings.Contains(text, "triaging findings"):
@@ -53,8 +78,14 @@ func newFakeModel(t *testing.T) *fakeModel {
 				return
 			}
 			content = `{"summary":"Adds a greeting.","verdicts":[]}`
+		case strings.Contains(text, "You decide whether a pull request review"):
+			content = `{"approve":true,"reason":"advisory only"}`
 		default:
-			content = `{"findings":[{"path":"hello.go","line":4,"severity":"error","category":"correctness","title":"Ignored error from http.Get","rationale":"resp may be nil, so the deferred Close panics.","confidence":0.9}]}`
+			severity := "error"
+			if v := m.severity.Load(); v != nil {
+				severity = *v
+			}
+			content = `{"findings":[{"path":"hello.go","line":4,"severity":"` + severity + `","category":"correctness","title":"Ignored error from http.Get","rationale":"resp may be nil, so the deferred Close panics.","confidence":0.9}]}`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -139,13 +170,17 @@ func reviewJSON(t *testing.T, repo string, args ...string) (map[string]any, erro
 	return out, runErr
 }
 
-func notaryServer(t *testing.T) (url string, store *wire.FileStore) {
+// testDB is a fresh database with the notary's tables and the server's.
+func testDB(t *testing.T) *database.DB {
 	t.Helper()
-	store, err := wire.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(notary.New(store, []notary.Token{
+	return databasetest.One(t, append(notary.Models(), server.Models()...))
+}
+
+func notaryServer(t *testing.T) (url string, store *notary.DBStore) {
+	t.Helper()
+	db := testDB(t)
+	store = notary.NewDBStore(db)
+	srv := httptest.NewServer(notary.New(db, store, []notary.Token{
 		notary.NewToken("ci", notary.RoleAuthoritative, "ci-secret"),
 		notary.NewToken("viewer", notary.RoleRead, "view-secret"),
 	}, false))
@@ -379,12 +414,9 @@ func TestNotaryEndToEndAWorkflowIdentityTokenReplacesAStoredSecret(t *testing.T)
 	repo := gitRepo(t, model)
 	mint, jwks := mintingEndpoint(t, "repo:acme/app:ref:refs/heads/main")
 
-	store, err := wire.NewFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(notary.New(store, nil, false).WithOIDC(&notary.OIDC{
-		Issuer: "https://issuer.test", Audience: "nitpick-notary", JWKSURL: jwks,
+	db := testDB(t)
+	srv := httptest.NewServer(notary.New(db, notary.NewDBStore(db), nil, false).WithOIDC(&notary.OIDC{
+		Issuer: "https://issuer.test", Audience: "nitpick-server", JWKSURL: jwks,
 		Allow: []notary.OIDCRule{mustRule(t, "authoritative:repo:acme/app:*")},
 	}))
 	t.Cleanup(srv.Close)
@@ -393,7 +425,7 @@ func TestNotaryEndToEndAWorkflowIdentityTokenReplacesAStoredSecret(t *testing.T)
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", mint+"?api-version=2")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token")
 
-	first, err := reviewJSON(t, repo, "-notary", srv.URL, "-notary-oidc-audience", "nitpick-notary")
+	first, err := reviewJSON(t, repo, "-notary", srv.URL, "-notary-oidc-audience", "nitpick-server")
 	if err != nil {
 		t.Fatalf("first review: %v", err)
 	}
@@ -401,7 +433,7 @@ func TestNotaryEndToEndAWorkflowIdentityTokenReplacesAStoredSecret(t *testing.T)
 		t.Fatalf("first notary = %v", first["notary"])
 	}
 	calls := model.calls.Load()
-	second, err := reviewJSON(t, repo, "-notary", srv.URL, "-notary-oidc-audience", "nitpick-notary")
+	second, err := reviewJSON(t, repo, "-notary", srv.URL, "-notary-oidc-audience", "nitpick-server")
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}

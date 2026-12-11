@@ -102,6 +102,14 @@ func FingerprintOf(body string) string {
 	return fp
 }
 
+// ClassOf is the class the review recorded in a finding's marker, or "" when the comment has
+// none. It reads the same last marker FingerprintOf does, so text earlier in the body cannot
+// name a class for the comment.
+func ClassOf(body string) string {
+	_, class, _ := parseFingerprint(body)
+	return class
+}
+
 // parseFingerprint reads a comment's fingerprint marker back.
 //
 // The last marker is the one read. Markers are appended after the comment's
@@ -152,7 +160,7 @@ func completionMarker(sha string) string {
 // removing one nested inside another leaves the outer one whole.
 func stripMarkers(body string) string {
 	patterns := []*regexp.Regexp{headPattern, spendPattern, fingerprintPattern, severityPattern,
-		roundPattern, completionPattern, progressPattern}
+		roundPattern, completionPattern, progressPattern, stickyPattern}
 	for {
 		before := body
 		for _, pattern := range patterns {
@@ -163,6 +171,11 @@ func stripMarkers(body string) string {
 		}
 	}
 }
+
+// stickyPattern is the marker of the one comment a sticky thread edits. Model
+// prose must not be able to supply it, or a quoted copy could make a different
+// comment look like the one to overwrite.
+var stickyPattern = regexp.MustCompile(regexp.QuoteMeta(stickyMarker))
 
 var completionPattern = regexp.MustCompile(`<!-- open-nitpick complete:([0-9a-fA-F]+) -->`)
 

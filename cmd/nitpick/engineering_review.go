@@ -185,7 +185,20 @@ func assessReviewPractices(ctx context.Context, root string, cfg *config.Config,
 	if execution := reviewReport.DesignExecution; execution != nil {
 		inventoryFiles, metadataErrors = frozenDesignContext(files, execution)
 	} else {
-		inventoryFiles, metadataErrors = designContextFiles(ctx, provider, ref, files)
+		// The boundary check reads the Go of the whole change and not only what this run
+		// re-read. An incremental run re-reads the files that moved since its baseline, so
+		// a push of documentation to a change that holds Go would otherwise leave the
+		// required check with no Go to inspect and fail the run. The extra files go to this
+		// check alone: the measurements above describe only what was reviewed.
+		design := slices.Clone(files)
+		var unread []string
+		if len(cfg.Practices.Boundaries) > 0 {
+			var extra []standards.File
+			extra, unread = unreadGoSources(ctx, cfg, provider, ref, reviewReport.Change, files)
+			design = append(design, extra...)
+		}
+		inventoryFiles, metadataErrors = designContextFiles(ctx, provider, ref, design)
+		metadataErrors = append(metadataErrors, unread...)
 	}
 	inventory, boundaries := practices.InspectDesign(inventoryFiles, cfg.Practices.Boundaries)
 	relaxBoundaries(&boundaries, reviewReport.Change)
@@ -299,18 +312,56 @@ func reviewAnalyzerCheck(files []standards.File, report *review.Report, cfg *con
 	// non-nil), and its Skipped entries are design-task packing limits like
 	// "exceeds review.max_files_per_request": about what the model's design
 	// pass could read, not about golangci-lint or yamllint, which run over
-	// every changed file directly. Reading that packing limit as analyzer
+	// the changed files directly. Reading that packing limit as analyzer
 	// coverage made linters partial on every design task that did not fit a
 	// batch, regardless of whether the file was linted. Analyzer coverage
-	// gaps are already reported precisely through report.Uncovered above.
+	// gaps are already reported precisely through report.Uncovered above. A generated or no-change
+	// skip leaves the file linted or skipped for the same reason the planner skipped it, so it is not
+	// a coverage gap. A binary skip is a gap only for a path an analyzer reads by extension: the
+	// linters skip a file git marks binary, so a .go or .sh file marked so by .gitattributes was never
+	// linted, while a picture is read by none (#428).
 	if report.Plan != nil && report.DesignExecution == nil {
 		for _, skip := range report.Plan.Skipped {
-			if skip.Reason != bundle.ReasonIgnored && skip.Reason != bundle.ReasonDeleted {
+			if !skip.Ordinary() {
 				c.State, c.Reason = practices.Partial, skip.Reason
+			}
+			if skip.Reason == bundle.ReasonBinary && claimsCoverage(c.State) && readByASelectedAnalyzer(selected, described, skip.Path) {
+				markBinaryLintableUncovered(&c, skip.Path)
 			}
 		}
 	}
 	return c
+}
+
+// claimsCoverage reports whether a row says analyzers looked at the change, which is the only row a
+// file they did not read can contradict. A row for analyzers that were off, not selected or unknown
+// makes no such claim, and its own reason is the more useful answer than a gap.
+func claimsCoverage(state practices.State) bool {
+	return state == practices.Completed || state == practices.Partial || state == practices.NotApplicable
+}
+
+// readByASelectedAnalyzer reports whether a selected analyzer reads a file with this path by its
+// extension. A picture or an archive is read by none, so a binary skip of one is not a gap.
+func readByASelectedAnalyzer(selected []string, described map[string]linters.CatalogEntry, file string) bool {
+	for _, name := range selected {
+		if described[name].Reads(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// markBinaryLintableUncovered records that a file an analyzer would read was never given to one
+// because git marks it binary (a .gitattributes "binary" or "-diff", or a NUL byte). The linters
+// skip such a file, and without this it is counted as examined or not counted at all (#428).
+func markBinaryLintableUncovered(c *practices.Check, file string) {
+	target := practices.Target{Kind: practices.FileTarget, ID: file}
+	if !slices.Contains(c.Planned, target) {
+		c.Planned = append(c.Planned, target)
+	}
+	c.Examined = slices.DeleteFunc(c.Examined, func(t practices.Target) bool { return t == target })
+	c.Omitted = append(c.Omitted, practices.Omission{Target: target, Reason: "git marks this file binary, so no analyzer read it; add it to review.ignore if that is intended"})
+	c.State, c.Reason = practices.Partial, "an analyzer-readable file is marked binary, so no analyzer read it"
 }
 
 func designContextFiles(ctx context.Context, provider vcs.Provider, ref vcs.Ref, files []standards.File) ([]standards.File, []string) {
@@ -345,6 +396,35 @@ func designContextFiles(ctx context.Context, provider vcs.Provider, ref vcs.Ref,
 				break
 			}
 		}
+	}
+	return out, problems
+}
+
+// unreadGoSources fetches the Go files of the change that this run did not re-read, for the
+// boundary check. A deleted file has no source and no edges, and an ignored one is outside
+// the policy, so neither is fetched. A file that cannot be read is named in the problems
+// and not skipped, which leaves the check partial: the run could not see that file.
+func unreadGoSources(ctx context.Context, cfg *config.Config, provider vcs.Provider, ref vcs.Ref, change diff.Files, have []standards.File) ([]standards.File, []string) {
+	seen := map[string]bool{}
+	for _, file := range have {
+		seen[file.Path] = true
+	}
+	var out []standards.File
+	var problems []string
+	for _, file := range change {
+		if path.Ext(file.Path) != ".go" || file.Kind == diff.ChangeDeleted || cfg.Ignored(file.Path) || seen[file.Path] {
+			continue
+		}
+		seen[file.Path] = true
+		if err := ctx.Err(); err != nil {
+			return out, append(problems, file.Path+": "+err.Error())
+		}
+		body, err := provider.FileContent(ctx, ref, file.Path)
+		if err != nil {
+			problems = append(problems, file.Path+": source unavailable for the boundary check")
+			continue
+		}
+		out = append(out, standards.File{Path: file.Path, Src: body})
 	}
 	return out, problems
 }

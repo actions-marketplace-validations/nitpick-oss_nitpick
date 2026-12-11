@@ -1,4 +1,4 @@
-// Package config loads, merges, and validates open-nitpick configuration.
+// Package config loads, merges, and validates nitpick configuration.
 //
 // Configuration comes from a .nitpick.yaml at the root of the repository being
 // reviewed, overlaid onto built-in defaults so that a repository with no config
@@ -24,7 +24,18 @@ import (
 // FileName is the configuration file looked up at the repository root.
 const FileName = ".nitpick.yaml"
 
-// Config is the fully resolved open-nitpick configuration.
+// DefaultMention is the handle a comment uses to address the reviewer: the name
+// of its GitHub App. Not a bare "@nitpick", which is another person's account
+// and would notify them.
+const DefaultMention = "@nitpick-review"
+
+// LegacyMention is the handle the default was before DefaultMention, accepted
+// beside it for one release so a team's habit and a pinned workflow keep
+// working. Only while the operator has not chosen a handle of their own: one
+// who did has not asked for this one.
+const LegacyMention = "@open-nitpick"
+
+// Config is the fully resolved nitpick configuration.
 type Config struct {
 	Models       Models        `yaml:"models"`
 	Review       Review        `yaml:"review"`
@@ -51,6 +62,12 @@ type Config struct {
 
 	// Execution attaches optional check evidence to fix proposals.
 	Execution Execution `yaml:"execution"`
+
+	// Server is the nitpick server `nitpick login` signed this machine in to.
+	Server Server `yaml:"server"`
+
+	// Observability exports a trace of each review run to OpenTelemetry or Langfuse.
+	Observability Observability `yaml:"observability"`
 
 	// Source records where the configuration was loaded from. It is empty when
 	// only built-in defaults were used.
@@ -81,6 +98,10 @@ type Config struct {
 	// their config, and if that word was wrong the key is a typo doing nothing.
 	Unknown []string `yaml:"-"`
 
+	// envErrs are environment values that did not parse. applyEnv cannot return
+	// an error, so Validate reports them.
+	envErrs []error
+
 	// User is the user-level configuration file this one was overlaid onto,
 	// empty when none applied. See internal/config/user.go.
 	User string `yaml:"-"`
@@ -105,7 +126,7 @@ type Config struct {
 
 // ModelSpec describes one configured model. Provider names are matched against
 // the SDK's provider registry, so any provider the SDK supports is usable here
-// without changes to open-nitpick.
+// without changes to nitpick.
 type ModelSpec struct {
 	// Provider names the vendor or gateway the call goes to. "nitpick
 	// providers" prints the list.
@@ -151,6 +172,13 @@ type ModelSpec struct {
 	// than dropping it.
 	MaxTokens int `yaml:"max_tokens"`
 
+	// RetryMaxTokens is the most a retry may raise max_tokens to when a model
+	// cannot turn reasoning off and spent its whole cap thinking. The retry
+	// doubles the cap it ran under, up to this. Zero selects 65536; a model
+	// that runs away at that size is better sent to its fallback than given
+	// more, so lower it for a role that should give up sooner.
+	RetryMaxTokens int `yaml:"retry_max_tokens"`
+
 	// Timeout bounds one call, retries excluded.
 	Timeout time.Duration `yaml:"timeout"`
 
@@ -183,7 +211,7 @@ type ModelSpec struct {
 	// AllowPrivateEndpoint permits base_url to use plain HTTP or resolve to a
 	// loopback or private address.
 	//
-	// It is off by default and must be opted into deliberately. open-nitpick
+	// It is off by default and must be opted into deliberately. nitpick
 	// runs in CI against pull requests, and a pull request can edit.
 	// nitpick.yaml, so an endpoint pointing at an internal address turns the
 	// reviewer into an SSRF vector. The ollama and llamacpp providers already
@@ -288,6 +316,13 @@ type Models struct {
 	// can produce a change that compiles. Falling back to models.default would
 	// ship an unmeasured capability under a measured model's name.
 	Fix *ModelSpec `yaml:"fix"`
+
+	// FixReview and FixCritic are the models for the reviewer and the critic of an agentic
+	// fix, where review.autofix.agentic is set. Both fall back to Fix, the implementer's
+	// model. An independent check is worth more when it is not the same weights re-reading
+	// their own work, so naming a different model here is the better configuration.
+	FixReview *ModelSpec `yaml:"fix_review"`
+	FixCritic *ModelSpec `yaml:"fix_critic"`
 
 	// Security is the model the nitpick security / security_scan model pass
 	// uses. Optional: when unset, ResolveSecurity falls back to the review
@@ -450,6 +485,25 @@ func (m Models) ResolveFix() (ModelSpec, bool) {
 	return m.Default.overlay(*m.Fix), true
 }
 
+// ResolveFixReview returns the reviewer's model for an agentic fix, and false when no fix
+// model is named at all. It is models.fix_review overlaid on the default, or the fix model.
+func (m Models) ResolveFixReview() (ModelSpec, bool) { return m.resolveFixRole(m.FixReview) }
+
+// ResolveFixCritic returns the critic's model for an agentic fix, and false when no fix
+// model is named at all. It is models.fix_critic overlaid on the default, or the fix model.
+func (m Models) ResolveFixCritic() (ModelSpec, bool) { return m.resolveFixRole(m.FixCritic) }
+
+func (m Models) resolveFixRole(role *ModelSpec) (ModelSpec, bool) {
+	fixSpec, ok := m.ResolveFix()
+	if !ok {
+		return ModelSpec{}, false
+	}
+	if role == nil {
+		return fixSpec, true
+	}
+	return m.Default.overlay(*role), true
+}
+
 // ResolveSecurity returns the model for the security command's model pass.
 //
 // When models.security is unset it falls back to the review model (then
@@ -500,6 +554,11 @@ type Review struct {
 
 	// MaxFilesPerRequest caps how many files are batched into one call.
 	MaxFilesPerRequest int `yaml:"max_files_per_request"`
+
+	// MaxDesignTasks caps how many design tasks a review runs, 24 by default. Zero is no cap.
+	// A change with more tasks runs the highest ranked and lists the rest as left
+	// out, which is a limit the review states and not a stage that failed.
+	MaxDesignTasks int `yaml:"max_design_tasks"`
 
 	// Concurrency bounds in-flight model calls.
 	Concurrency int `yaml:"concurrency"`
@@ -602,8 +661,9 @@ type Review struct {
 	Summary bool `yaml:"summary"`
 
 	// Mention is the handle a comment uses to talk to the reviewer:
-	// "@open-nitpick review" resumes, "@open-nitpick restart-review" starts fresh,
-	// "@open-nitpick resolve" closes the thread; anything else is a question.
+	// "@nitpick-review review" resumes, "@nitpick-review restart-review" starts
+	// fresh, "@nitpick-review resolve" closes the thread; anything else is a
+	// question. While it is the default, LegacyMention answers too.
 	Mention string `yaml:"mention"`
 
 	// SkipMarkers are phrases that, in a pull request's title, body or head
@@ -767,6 +827,52 @@ type Review struct {
 	// the prose is written by triage and deep review has none.
 	SummaryStyle SummaryStyle `yaml:"summary_style"`
 
+	// Thread chooses where the summary lives: as the body of the review
+	// ("review", the default) or as one pull request comment edited in place
+	// each round ("sticky").
+	Thread ThreadStyle `yaml:"thread"`
+
+	// Images shows each inline comment's severity as a badge image instead of
+	// an emoji. Off by default: the images are served from a web address, and
+	// a GitHub Enterprise server that cannot reach it would show a broken
+	// picture where a word used to be.
+	Images bool `yaml:"images"`
+
+	// FindingIndex lists the posted inline findings, linked to their lines, at
+	// the end of the summary. On unless set to false.
+	FindingIndex *bool `yaml:"finding_index"`
+
+	// FindingIndexGrouped lists the findings under one collapsed row per
+	// severity, each with its count, in place of the single table. Off by
+	// default, so the summary reads as it did until a repository asks.
+	FindingIndexGrouped bool `yaml:"finding_index_grouped"`
+
+	// FindingIndexOffDiff lists the findings whose evidence is not on a line the forge can
+	// comment on, in the same index as the inline ones, under their own count. They have no
+	// thread, so each is listed with its location and not a link. Off by default, so the
+	// index reads as it did until a repository asks.
+	FindingIndexOffDiff bool `yaml:"finding_index_off_diff"`
+
+	// FenceDiff puts the diff of the main review request between the code-under-review
+	// markers and defangs it, as the router, validation and critique requests already do.
+	// Off by default: it changes the prompt every review's recall depends on, and the
+	// before and after measurement that decides it is on issue 439. Defang rewrites a code line
+	// that reads like a marker, so a fenced reviewer can see an edited line.
+	FenceDiff bool `yaml:"fence_diff"`
+
+	// FixPromptAll adds one collapsed block to the summary holding a single
+	// prompt that covers every finding in the review, the ones off the diff
+	// included, so a person or a coding agent can fix them in one pass. It is
+	// assembled from fields the review already holds, as review.agent_prompt
+	// is, so it costs no model call. Off by default, so the summary reads as it
+	// did until a repository asks.
+	FixPromptAll bool `yaml:"fix_prompt_all"`
+
+	// ImagesURL is the directory the badge images are served from, with no
+	// trailing slash. Empty uses the published set. Set it to host the files
+	// yourself, which is how a server without outbound access gets them.
+	ImagesURL string `yaml:"images_url"`
+
 	// TriageNoNewClaims restores the reviewer's own words over anything triage
 	// rewrote, so triage may select, drop, group and re-anchor findings but may
 	// not author them. See internal/review/noclaims.go.
@@ -782,6 +888,9 @@ type Review struct {
 
 	// Budget bounds what one review may spend. Off by default; see budget.go.
 	Budget Budget `yaml:"budget"`
+
+	// Autofix lets findings be fixed without anyone asking. Off by default; see autofix.go.
+	Autofix Autofix `yaml:"autofix"`
 }
 
 // Approve decides whether a review that found nothing is submitted as an
@@ -930,13 +1039,13 @@ type Linters struct {
 	// The four keys below name an analyzer configuration that must resolve
 	// OUTSIDE the repository under review. Empty is the default and means the
 	// analyzer runs isolated from the tree: golangci-lint under a config
-	// open-nitpick ships, ruff under --isolated, and eslint and semgrep not at
+	// nitpick ships, ruff under --isolated, and eslint and semgrep not at
 	// all.
 	//
 	// "No configuration at all" is what golangci-lint used to get, and it was
 	// not neutral. Its own defaults let the tree decide, a generated-file
 	// header on line 1 of the file under review skipped that file entirely,
-	// so open-nitpick now owns those defaults; see internal/linters/golangci.yml.
+	// so nitpick now owns those defaults; see internal/linters/golangci.yml.
 	//
 	// WHY THERE IS NO "read it from the repository" OPTION. This project
 	// already refuses to execute an analyzer binary that resolves inside the
@@ -968,7 +1077,7 @@ type Linters struct {
 	// settings it is reviewed under. See internal/config/policy.go.
 
 	// GolangciConfig is an absolute path to a .golangci.yml outside the
-	// repository. Empty runs golangci-lint under open-nitpick's own config,
+	// repository. Empty runs golangci-lint under nitpick's own config,
 	// materialized outside the repository.
 	GolangciConfig string `yaml:"golangci_config"`
 
@@ -1002,7 +1111,7 @@ type Linters struct {
 	// Configs names an analyzer configuration per catalog tool, keyed by the
 	// tool's name in linters.enabled, an absolute path that must resolve
 	// outside the repository, for the four keys' reasons. A tool with no
-	// entry runs under the configuration open-nitpick ships for it, under
+	// entry runs under the configuration nitpick ships for it, under
 	// its own isolation flag, or not at all; `nitpick linters` says which.
 	Configs map[string]string `yaml:"configs"`
 
@@ -1447,6 +1556,9 @@ func (s ModelSpec) overlay(over ModelSpec) ModelSpec {
 	if over.MaxTokens != 0 {
 		out.MaxTokens = over.MaxTokens
 	}
+	if over.RetryMaxTokens != 0 {
+		out.RetryMaxTokens = over.RetryMaxTokens
+	}
 	if over.Timeout != 0 {
 		out.Timeout = over.Timeout
 	}
@@ -1608,18 +1720,16 @@ const (
 
 // JevFilter configures the optional Jev decision-model filter.
 //
-// Each model finding is sent to Jev with the pull request's description, the
-// claim and its cited code, what the repository check read, and the file. Jev
-// gives a probability for bug, error, warning, info and noise, and a finding
-// whose bug plus error probability is under Threshold is withheld with the
-// reason. Analyzer findings are not sent.
+// Each model finding is sent to Jev with the pull request's description, the claim and
+// its cited code, what the repository check read, and the file. Jev gives a probability
+// for bug, error, warning, info and noise, and a finding whose bug plus error probability
+// is under Threshold is withheld with the reason. Analyzer findings are not sent.
 //
-// This sends source code to OpenRouter, so it is off by default and a
-// repository file cannot turn it on. A request that fails keeps its finding and
-// says so in the stage list. On 100 findings that agents graded, the check
-// followed by Jev at 0.3 withheld 29 of 42 not-real findings against 25 for the
-// check alone. On deep review's drafts for 30 unseen pull requests it lowered
-// F1 by 0.033 (0.002 to 0.073), so it is not recommended there.
+// This sends source code to OpenRouter, so it is off by default and a repository file
+// cannot turn it on. A request that fails keeps its finding and says so in the stage
+// list. It was not shown to beat the reviewer's own confidence, and 0.3 kept 58.5% of
+// real findings on planted-defect fixtures; 0.3 is the value the first measurement used,
+// not a recommendation. docs/findings.md has the measurements.
 type JevFilter struct {
 	// Threshold is the lowest bug plus error probability a finding may have and
 	// be kept, from 0 to 1. Zero, the default, turns the filter off. 0.3 is the

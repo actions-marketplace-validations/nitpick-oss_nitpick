@@ -143,7 +143,16 @@ func generateTyped[T any](ctx context.Context, c *Client, msgs []llms.Message, c
 			call = next
 			continue
 		}
-		c.logRetryOutcome(attempt, err)
+		c.logRetryOutcome(attempt, started, err)
+		if err != nil && c.reasoningMandatory.Load() && emptyAtLengthCap(raw) {
+			// Ended here on purpose. Left as the decode error it is, the JSON
+			// fallback would ask the same model the same question and pay for
+			// the same runaway a second time; this error names the cause,
+			// and ShouldEscalate sends the batch to the fallback model. It does
+			// not wrap the decode error: that text reads as a schema the
+			// provider ignored, which the caller answers with the same retry.
+			err = errors.New("the model hit the output cap with no content, and reasoning is mandatory for this endpoint so it cannot be turned off")
+		}
 		return value, raw, markStalled(ctx, err)
 	}
 }
@@ -167,7 +176,7 @@ func generateContent(ctx context.Context, c *Client, msgs []llms.Message, call [
 			call = next
 			continue
 		}
-		c.logRetryOutcome(attempt, err)
+		c.logRetryOutcome(attempt, started, err)
 		return resp, markStalled(ctx, err)
 	}
 }
@@ -194,6 +203,16 @@ func markStalled(ctx context.Context, err error) error {
 func (c *Client) retryAfter(ctx context.Context, attempt int, started time.Time, call []llms.CallOption, resp *llms.Response, err error) ([]llms.CallOption, bool) {
 	if os.Getenv(EnvPurchaseBudget) != "" {
 		return nil, false
+	}
+	// A refusal to turn reasoning off is final for this model, so it is
+	// learned here and never asked for again. The request that was refused is
+	// the one reasoning-off retry, so the answer to it is the least effort the
+	// model allows with room to finish; a refusal of anything else is not this.
+	if RefusesReasoningOff(err) && askedReasoningOff(call) {
+		c.reasoningMandatory.Store(true)
+		c.logger().Warn("the model cannot turn reasoning off; sending again at its lowest effort with a larger cap",
+			"model", c.String())
+		return c.mandatoryRetryOptions(call), true
 	}
 	// Not a retry of the transport and not counted against its budget: it fires
 	// at most once per call, since the options sent again carry no temperature.
@@ -241,6 +260,17 @@ func (c *Client) retryAfter(ctx context.Context, attempt int, started time.Time,
 		// surfaced for escalation instead.
 		if attempt > 0 {
 			return nil, false
+		}
+		// Asking a model that cannot stop reasoning to stop is a request that
+		// is refused (glm-5.3-flash, issue #214), so it is asked for less
+		// reasoning and more room instead.
+		if c.reasoningMandatory.Load() {
+			c.logger().Warn("model hit the output cap with empty content and cannot turn reasoning off; sending again at its lowest effort with a larger cap",
+				"model", c.String(),
+				"elapsed", c.now().Sub(started).Round(time.Second),
+				"completion_tokens", resp.Usage.CompletionTokens,
+				"reasoning_tokens", resp.Usage.ReasoningTokens)
+			return c.mandatoryRetryOptions(call), true
 		}
 		next := emptyAnswerRetryOptions(call)
 		if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
@@ -320,6 +350,45 @@ func emptyAnswerRetryOptions(call []llms.CallOption) []llms.CallOption {
 	return next
 }
 
+// defaultRetryMaxTokens bounds the cap a retry on a model that must reason
+// raises to when the spec sets retry_max_tokens to nothing. A runaway at 32768
+// used all of it (issue #214), so more room is bounded, and per model.
+const defaultRetryMaxTokens = 65536
+
+// askedReasoningOff reports whether call asks for reasoning to be off, in the
+// neutral switch or in OpenRouter's own field.
+func askedReasoningOff(call []llms.CallOption) bool {
+	applied := llms.ApplyOptions(call...)
+	if r := applied.Reasoning; r != nil && r.Enabled != nil && !*r.Enabled {
+		return true
+	}
+	r, _ := applied.ExtraBody["reasoning"].(map[string]any)
+	return r["enabled"] == false
+}
+
+// mandatoryRetryOptions is the retry for a model that cannot stop reasoning:
+// its lowest effort, which Z.ai lists as low for GLM, and twice the cap the
+// capped call had, up to the spec's retry_max_tokens. Appended, so it replaces a
+// reasoning-off switch an earlier retry set.
+func (c *Client) mandatoryRetryOptions(call []llms.CallOption) []llms.CallOption {
+	next := append(append([]llms.CallOption(nil), call...),
+		llms.WithReasoningEffort(llms.ReasoningEffortLow))
+	if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
+		next = append(next, llms.WithExtraBodyParam("reasoning", map[string]any{"effort": "low"}))
+	}
+	capNow := creditCappedMaxTokens
+	if applied := llms.ApplyOptions(call...); applied.MaxTokens != nil {
+		capNow = *applied.MaxTokens
+	}
+	ceiling := defaultRetryMaxTokens
+	if c.Spec.RetryMaxTokens > 0 {
+		ceiling = c.Spec.RetryMaxTokens
+	}
+	// Never below the cap the call already ran under: a ceiling under it would
+	// shrink the room, which is the opposite of the retry.
+	return append(next, llms.WithMaxTokens(max(capNow, min(2*capNow, ceiling))))
+}
+
 // runawayRetryTemperature is what a request is re-sampled at after a
 // truncated retry. Small, because the goal is a different path through the
 // same answer, not a different answer.
@@ -341,14 +410,17 @@ func hasTemperatureAbove(opts []llms.CallOption, t float64) bool {
 }
 
 // logRetryOutcome records how a request that was retried ended, so the log
-// says which attempt answered and whether any did.
-func (c *Client) logRetryOutcome(attempt int, err error) {
+// says which attempt answered, whether any did, and how long the request took
+// in all. The capped first call logs its own time, so the difference is what
+// the retry cost.
+func (c *Client) logRetryOutcome(attempt int, started time.Time, err error) {
+	elapsed := c.now().Sub(started).Round(time.Second)
 	switch {
 	case attempt == 0:
 	case err == nil:
-		c.logger().Warn("request answered after retries", "model", c.String(), "attempts", attempt+1)
+		c.logger().Warn("request answered after retries", "model", c.String(), "attempts", attempt+1, "elapsed", elapsed)
 	default:
-		c.logger().Error("request failed on every attempt", "model", c.String(), "attempts", attempt+1, "err", err)
+		c.logger().Error("request failed on every attempt", "model", c.String(), "attempts", attempt+1, "elapsed", elapsed, "err", err)
 	}
 }
 

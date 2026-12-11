@@ -1,4 +1,4 @@
-# open-nitpick reviewing its own pull requests.
+# nitpick reviewing its own pull requests.
 name: Review
 
 on:
@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  # The job proves who it is to the notary with GitHub's identity token, so no
+  # notary secret is stored. np.dziat.com accepts it for this repository only: a
+  # push to main may overwrite a finished record, any other run may record and
+  # replay.
+  id-token: write
 
 concurrency:
   # A new push supersedes an in-flight review; reviewing a stale commit wastes
@@ -86,4 +91,28 @@ jobs:
           NITPICK_TRIAGE_MODEL: qwen/qwen3.8-27b
           OPENROUTER_API_KEY: >-
             ${{ secrets.OPENROUTER_API_KEY || secrets.LLM_API_KEY }}
-        run: go run ./cmd/nitpick review -skip-draft -fail-on none
+          # A write token for np.dziat.com, made on the hub's Tokens page. With
+          # no secret the review runs and reports nowhere: -insights with an
+          # empty credential is an error, so the flag is passed only when set.
+          NITPICK_INSIGHTS_TOKEN: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
+          # Trace export to Langfuse. The exporter is switched on by the secret
+          # being present, because a pull request from a fork gets no secrets
+          # and an exporter with no keys stops the review at startup.
+          NITPICK_OBSERVABILITY_EXPORTER: >-
+            ${{ secrets.LANGFUSE_SECRET_KEY && 'langfuse' || '' }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+        run: |
+          args=(-skip-draft -fail-on none)
+          if [ -n "$NITPICK_INSIGHTS_TOKEN" ]; then
+            args+=(-insights https://np.dziat.com)
+          fi
+          # With the notary a rerun replays the answers already paid for, and
+          # without it every push asks the model again. A pull request from a
+          # fork is given no identity token, so it reviews without the notary
+          # and still posts.
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            args+=(-notary https://np.dziat.com)
+            args+=(-notary-oidc-audience np.dziat.com)
+          fi
+          go run ./cmd/nitpick review "${args[@]}"

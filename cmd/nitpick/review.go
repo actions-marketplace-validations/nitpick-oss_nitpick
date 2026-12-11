@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -17,6 +18,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/linters"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/review"
@@ -43,6 +45,7 @@ type reviewFlags struct {
 	noLinters           bool
 	full                bool
 	notary              notaryFlags
+	insights            insightsFlags
 
 	// Pull request selection. When unset, these are read from the GitHub
 	// Actions environment.
@@ -177,6 +180,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	// notary to certify and these flags would name something it cannot do.
 	if name != "improve" {
 		f.notary.register(fs)
+		f.insights.register(fs)
 	}
 	fs.StringVar(&f.format, "format", "text", "output: text prints the review, json prints the result and published findings as one JSON object")
 
@@ -324,6 +328,10 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		}
 	}
 
+	f.insights.useServer(cfg, log)
+	if err := f.insights.check(); err != nil {
+		return err
+	}
 	provider, ref, err := selectProvider(&f, repo)
 	if err != nil {
 		return err
@@ -350,6 +358,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		configure(engine)
 	}
 
+	startedAt := time.Now()
 	report, err := engine.Review(ctx, ref)
 	if engine.ModelCalls != nil {
 		if report == nil {
@@ -375,7 +384,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		note = "UNOFFICIAL: no notary kept this review's record, so it was not posted; the review is below instead."
 		fmt.Fprintln(os.Stderr, note)
 		if actions.active() {
-			fmt.Printf("::warning::open-nitpick: %s\n", note)
+			fmt.Printf("::warning::nitpick: %s\n", note)
 		}
 		if perr := (&dryRunProvider{source: provider, out: textOut(&f)}).PublishReview(ctx, ref,
 			review.Render(report, report.Files, cfg)); perr != nil {
@@ -394,7 +403,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		note = reason + "; the review is below instead."
 		log.Warn("could not publish the review; printing it instead", "error", err)
 		if actions.active() {
-			fmt.Printf("::warning::open-nitpick: %s\n", reason)
+			fmt.Printf("::warning::nitpick: %s\n", reason)
 		}
 		if perr := (&dryRunProvider{source: provider, out: textOut(&f)}).PublishReview(ctx, ref,
 			review.Render(report, report.Files, cfg)); perr != nil {
@@ -406,6 +415,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		printRoundLimit(report)
 		actions.setOutputs(resultLimit, report)
 		actions.writeSummary(resultLimit, report, nil, ref, roundLimitNote(report.Rounds))
+		reportInsights(ctx, &f.insights, log, resultLimit, report, ref, startedAt)
 		if f.format == "json" {
 			if werr := writeJSONReport(os.Stdout, resultLimit, report); werr != nil {
 				return errors.Join(errRoundLimit, werr)
@@ -414,6 +424,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		return errRoundLimit
 	default:
 		actions.setOutputs(resultError, report)
+		reportInsights(ctx, &f.insights, log, resultError, report, ref, startedAt)
 		if f.format == "json" {
 			if werr := writeJSONReport(os.Stdout, resultError, report); werr != nil {
 				return errors.Join(err, werr)
@@ -432,12 +443,14 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 
 	failGate := gate(report, f.failOn, cfg)
 	result := classify(report, failGate, f.allowDegradedTriage)
+	printIncomplete(os.Stderr, result, report)
 	if report.Rounds != nil {
 		fmt.Fprintln(os.Stderr, report.Rounds)
 	}
 	rendered := review.Render(report, report.Files, cfg)
 	actions.setOutputs(result, report)
 	actions.writeSummary(result, report, &rendered, ref, note)
+	reportInsights(ctx, &f.insights, log, result, report, ref, startedAt)
 	if f.format == "json" {
 		if err := writeJSONReport(os.Stdout, result, report); err != nil {
 			return err
@@ -445,6 +458,27 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	}
 
 	return exitFor(result)
+}
+
+// reportInsights sends a finished review to the insights server, when one was
+// named. The review has been published and printed by now, so a failure here is a
+// warning: a data point that did not arrive must not fail a build that passed.
+// A review with no report, which is one that failed before it began, has nothing
+// to send.
+func reportInsights(ctx context.Context, f *insightsFlags, log *slog.Logger, result actionResult, report *review.Report, ref vcs.Ref, at time.Time) {
+	if f.url == "" || report == nil {
+		return
+	}
+	var buf bytes.Buffer
+	if err := writeJSONReport(&buf, result, report); err != nil {
+		log.Warn("could not encode the report for the insights server", "error", err)
+		return
+	}
+	if err := f.post(ctx, buf.Bytes(), ref, at); err != nil {
+		log.Warn("could not report to the insights server", "error", err)
+		return
+	}
+	log.Info("reported to the insights server", "url", f.url)
 }
 
 // exitFor turns a classification into the error the process exits on.
@@ -505,10 +539,24 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 	// clients built here from cfg would let a change that edits .nitpick.yaml
 	// still choose what reviews it. Both are arguments rather than fields
 	// because a review without them means something other than a review.
+	//
+	// The gateway comes from cfg for the same reason: whether requests go through the server is
+	// the operator's setting, and a change's policy never carries it.
+	ctx, err := gatewayContext(ctx, cfg, log, openStore(), time.Now())
+	if err != nil {
+		return nil, err
+	}
 	engine := review.NewEngine(cfg, provider,
 		&config.BasePolicy{RepoRoot: repo, Loaded: cfg, Provider: provider},
 		func(policy *config.Config) (*llm.Roles, error) { return llm.BuildRolesContext(ctx, policy) },
 		log)
+	// From the file the operator loaded, not the policy a change resolved: where
+	// traces go is not something a pull request gets to choose.
+	tracer, err := tracerFor(cfg.Observability, log)
+	if err != nil {
+		return nil, err
+	}
+	engine.Tracer = tracer
 	var usage engineeringUsage
 	buildModels := engine.Models
 	engine.Models = func(policy *config.Config) (*llm.Roles, error) {
@@ -516,6 +564,9 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 		roles, err := buildModels(config.WithReviewModelOverrides(policy, nil))
 		if err == nil {
 			usage.attach(roles)
+			if tracer != nil {
+				roles.UseTracer(tracer)
+			}
 		}
 		return roles, err
 	}
@@ -541,6 +592,7 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 	engine.Rounds = roundsOverride(f)
 	engine.Resume = true
 	engine.RepoRoot = repo
+	f.notary.useServer(cfg, log)
 	if err := f.notary.apply(engine); err != nil {
 		return nil, err
 	}
@@ -646,6 +698,36 @@ func printLinters(report *review.Report) {
 
 	for _, s := range report.Linters {
 		fmt.Fprintf(os.Stderr, "Analyzer %s %s: %s.\n", s.Linter, s.Outcome, s.State)
+	}
+}
+
+// printIncomplete names what made a review incomplete, so the error that ends the run has its
+// cause in the same log. exitFor says only that the review did not complete, and the stage list
+// otherwise reaches the pull request comment and the job summary but not the output a failed run
+// is read from. The causes are the ones incompleteCauses lists, the same list the JSON report and
+// the hub carry, so a run that failed with no stage or file to blame still says why.
+func printIncomplete(w io.Writer, result actionResult, report *review.Report) {
+	causes := incompleteCauses(result, report)
+	var unread []string
+	for _, c := range causes {
+		if c.Kind == "unread" {
+			unread = append(unread, c.Name)
+		}
+	}
+	if len(unread) > 0 {
+		_, _ = fmt.Fprintf(w, "Not reviewed (a batch failed): %s.\n", strings.Join(unread, ", "))
+	}
+	for _, c := range causes {
+		switch c.Kind {
+		case "stage":
+			_, _ = fmt.Fprintf(w, "Stage did not complete: %s (%s).\n", c.Name, c.Detail)
+		case "practices":
+			_, _ = fmt.Fprintf(w, "Practices evidence incomplete: %s.\n", c.Detail)
+		case "skipped":
+			_, _ = fmt.Fprintf(w, "Not reviewed (%s): %s.\n", c.Detail, c.Name)
+		case "result":
+			_, _ = fmt.Fprintf(w, "Review did not complete: %s.\n", c.Detail)
+		}
 	}
 }
 
@@ -1028,7 +1110,7 @@ func explainConfig(w io.Writer, repo, configPath, forPath string) error {
 	if spec, ok := cfg.Models.ResolveFix(); ok {
 		pf("  %-8s %s/%s\n", "fix", spec.Provider, spec.Model)
 	} else {
-		pl("  fix      (none; \"@open-nitpick fix\" refuses without models.fix)")
+		pl("  fix      (none; \"@nitpick-review fix\" refuses without models.fix)")
 	}
 
 	// Printed whether or not validation is on, because "which model would
@@ -1155,7 +1237,7 @@ func refusePublishing(f *reviewFlags, ref vcs.Ref) error {
 		return nil
 	}
 	return errors.New("improve does not post to a pull request: it prints locally, " +
-		`and "@open-nitpick improve" is how the same pass reaches one`)
+		`and "@nitpick-review improve" is how the same pass reaches one`)
 }
 
 // printRoundLimit lists what still stands when the limit stopped the series.
@@ -1197,7 +1279,7 @@ func roundLimitNote(st *review.RoundState) string {
 		if sev == "" {
 			sev = "unknown severity"
 		}
-		fmt.Fprintf(&b, "\n> - `%s:%d` (%s, %s)", c.Path, c.Line, sev, c.Class)
+		fmt.Fprintf(&b, "\n> - %s (%s, %s)", md.Code(fmt.Sprintf("%s:%d", c.Path, c.Line)), sev, c.Class)
 	}
 	return b.String()
 }

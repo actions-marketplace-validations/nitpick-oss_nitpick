@@ -163,6 +163,31 @@ func TestGitHubPullRequest(t *testing.T) {
 	}
 }
 
+// Each place an author can write a marker is read, and with no markers configured nothing is: the
+// second half is what makes an empty skip_markers list mean "never skip".
+func TestSkipRequestedReadsTheTitleTheBodyAndTheHeadMessageAndNothingWithoutMarkers(t *testing.T) {
+	marker := []string{"[skip review]"}
+	for name, pr := range map[string]*PullRequest{
+		"title":        {Title: "Fix typo [Skip Review]"},
+		"body":         {Body: "details\n[skip review]"},
+		"head message": {HeadMessage: "wip [skip review]"},
+	} {
+		if m, ok := SkipRequested(pr, marker); !ok || m != "[skip review]" {
+			t.Errorf("%s: SkipRequested = %q, %v, want the marker found", name, m, ok)
+		}
+	}
+
+	pr := &PullRequest{Title: "[skip review]", Body: "[skip review]", HeadMessage: "[skip review]"}
+	for name, markers := range map[string][]string{"nil": nil, "empty": {}, "blank entries": {"", "  "}} {
+		if m, ok := SkipRequested(pr, markers); ok {
+			t.Errorf("%s markers: skipped on %q, want no skip when nothing is configured", name, m)
+		}
+	}
+	if _, ok := SkipRequested(nil, marker); ok {
+		t.Error("a nil pull request was skipped")
+	}
+}
+
 func TestGitHubDiffRequestsDiffMediaType(t *testing.T) {
 	const body = "diff --git a/a.go b/a.go\n"
 
@@ -446,7 +471,7 @@ func TestGitHubConversationMethods(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/pulls/7/comments") && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"id": 20, "body": "finding", "user": map[string]any{"login": "open-nitpick[bot]"}},
+				{"id": 20, "body": "finding", "user": map[string]any{"login": "nitpick[bot]"}},
 				{"id": 21, "in_reply_to_id": 20, "body": "why?", "user": map[string]any{"login": "carol"}},
 				{"id": 22, "body": "other thread", "user": map[string]any{"login": "dave"}},
 			})

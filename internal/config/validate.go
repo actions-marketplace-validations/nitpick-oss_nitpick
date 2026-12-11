@@ -48,6 +48,7 @@ func onlyNoModel(err error) bool {
 func (c *Config) Validate() error {
 	var errs []error
 
+	errs = append(errs, c.envErrs...)
 	errs = append(errs, c.Models.validate()...)
 	errs = append(errs, c.Review.validate()...)
 	errs = append(errs, c.Linters.validate()...)
@@ -57,6 +58,8 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.Practices.Validate())
 	errs = append(errs, c.Security.validate()...)
 	errs = append(errs, c.Execution.validate())
+	errs = append(errs, c.Observability.validate())
+	errs = append(errs, c.Server.validate())
 
 	for i, ins := range c.Instructions {
 		if strings.TrimSpace(ins.Path) == "" {
@@ -163,6 +166,9 @@ func (s ModelSpec) validate(required bool) []error {
 	if s.Temperature != nil && !(*s.Temperature >= 0 && *s.Temperature <= 2) {
 		errs = append(errs, fmt.Errorf("temperature %.2f out of range [0, 2]", *s.Temperature))
 	}
+	if s.RetryMaxTokens < 0 {
+		errs = append(errs, fmt.Errorf("retry_max_tokens must not be negative, got %d", s.RetryMaxTokens))
+	}
 	if s.MaxTokens < 0 {
 		errs = append(errs, fmt.Errorf("max_tokens must not be negative, got %d", s.MaxTokens))
 	}
@@ -265,7 +271,10 @@ func (r Review) validate() []error {
 	errs = append(errs, r.Budget.validate()...)
 	errs = append(errs, r.Respond.Fix.validate()...)
 	errs = append(errs, r.Respond.validate()...)
+	errs = append(errs, r.Autofix.validate()...)
 	errs = append(errs, r.validateSummaryStyle()...)
+	errs = append(errs, r.validateThread()...)
+	errs = append(errs, r.validateImages()...)
 
 	if r.MaxFiles <= 0 {
 		errs = append(errs, fmt.Errorf("review.max_files must be positive, got %d", r.MaxFiles))
@@ -275,6 +284,9 @@ func (r Review) validate() []error {
 	}
 	if r.MaxFilesPerRequest <= 0 {
 		errs = append(errs, fmt.Errorf("review.max_files_per_request must be positive, got %d", r.MaxFilesPerRequest))
+	}
+	if r.MaxDesignTasks < 0 {
+		errs = append(errs, fmt.Errorf("review.max_design_tasks must not be negative, got %d", r.MaxDesignTasks))
 	}
 	if r.Concurrency <= 0 {
 		errs = append(errs, fmt.Errorf("review.concurrency must be positive, got %d", r.Concurrency))

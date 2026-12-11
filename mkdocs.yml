@@ -1,4 +1,5 @@
-site_name: open-nitpick
+---
+site_name: nitpick
 site_description: Self-hosted, model-agnostic pull request review.
 site_url: https://nitpick-oss.github.io/nitpick/
 repo_url: https://github.com/nitpick-oss/nitpick
@@ -110,6 +111,11 @@ nav:
       - Agents and MCP: docs/guide/agents-and-mcp.md
       - Configuration: docs/configuration.md
       - Providers and models: docs/providers.md
+      - The notary: docs/notary.md
+      - The nitpick server: docs/server.md
+      - Access control and provisioning: docs/access.md
+      - Insights: docs/insights.md
+      - Observability: docs/observability.md
       - How a review runs: docs/how-a-review-runs.md
       - Trust model: docs/trust-model.md
       - Security policy: docs/security.md
@@ -123,6 +129,7 @@ nav:
       - Measurement rules: docs/measurement.md
       - Findings: docs/findings.md
       - Against Incumbent: docs/comparison.md
+      - The name: docs/rebrand.md
 
 extra:
   generator: false

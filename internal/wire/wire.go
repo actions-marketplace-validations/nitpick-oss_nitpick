@@ -16,7 +16,7 @@ import (
 
 // Schema versions the record layout and the gate's behaviour. Bump it when
 // either changes: old records then hash differently and are never replayed.
-const Schema = 3
+const Schema = 4
 
 // Inputs is everything that decides what a review says. A change to any field
 // is a different review and gets a different hash.
@@ -97,6 +97,10 @@ type Store interface {
 // ErrUnreachable marks a store that could not be contacted. A review treats it
 // as "no notary" and carries on.
 var ErrUnreachable = errors.New("notary unreachable")
+
+// ErrBadQuery marks a listing request the store cannot make sense of, which is
+// the caller's mistake and not the store's fault.
+var ErrBadQuery = errors.New("bad listing query")
 
 // ErrForbidden marks a store that refused the caller's token.
 var ErrForbidden = errors.New("notary refused the token")

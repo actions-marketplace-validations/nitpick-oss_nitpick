@@ -26,6 +26,7 @@ import (
 	_ "github.com/nocturnium/llm-go-sdk/v6/pkg/providers/all" // register every provider with llms.New
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
 // defaultMaxRetries bounds transient-failure retries when the config is silent.
@@ -63,6 +64,11 @@ type Client struct {
 	// refusal is paid for once and not on every call.
 	noTemperature atomic.Bool
 
+	// reasoningMandatory is set once the provider has refused to turn
+	// reasoning off for this model. It is per client, like noTemperature, so
+	// a retry that cannot work is not sent again on every batch.
+	reasoningMandatory atomic.Bool
+
 	// clock replaces time.Now for the retry budget. Nil outside tests.
 	clock func() time.Time
 
@@ -81,6 +87,9 @@ type Client struct {
 
 	// ledgered is the notary's hook. Nil until UseLedger is first called.
 	ledgered *ledgerLLM
+
+	// tracer is kept so a ledger attached after UseTracer reports too.
+	tracer telemetry.Tracer
 }
 
 // Provider returns the configured provider name.
@@ -111,7 +120,10 @@ func WithToolChatObserver(ctx context.Context, observe func(context.Context, Too
 	return context.WithValue(ctx, toolChatObserverKey{}, observe)
 }
 
-// ToolChat makes one attempt, retaining replay and metering but bypassing retries.
+// ToolChat makes one attempt, retaining replay and metering but bypassing retries. The one
+// exception is a model that refuses to turn reasoning off: that request is answered with its
+// lowest effort, and once learned every later call is sent that way, since a tool loop would
+// otherwise be refused on every step.
 func (c *Client) ToolChat(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
 	inner := c.LLM
 	if c.replay != nil {
@@ -125,7 +137,14 @@ func (c *Client) ToolChat(ctx context.Context, msgs []llms.Message, opts ...llms
 	if c.ledgered != nil && inner != llms.LLM(c.ledgered) {
 		inner = c.ledgered.over(inner)
 	}
+	opts = c.ReasoningOptions(opts)
 	resp, err := inner.GenerateContent(ctx, msgs, opts...)
+	// Refused before any token was produced, so sending it again is not a second attempt that
+	// the loop's step count or the meter should see; what is observed is the request that ran.
+	if next, ok := c.RetryReasoning(err, opts); ok {
+		opts = next
+		resp, err = inner.GenerateContent(ctx, msgs, opts...)
+	}
 	if observe, ok := ctx.Value(toolChatObserverKey{}).(func(context.Context, ToolChatObservation) error); ok {
 		err = errors.Join(err, observe(ctx, ToolChatObservation{Client: c, Messages: msgs, Options: opts, Response: resp, Err: err}))
 	}
@@ -150,12 +169,22 @@ func BuildContext(ctx context.Context, spec config.ModelSpec) (*Client, error) {
 		return nil, err
 	}
 
-	cfg, err := providerConfig(ctx, spec)
+	route, routed, err := routeFor(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
+	var cfg llms.Config
+	transport := spec.Provider
+	if routed {
+		// The spec is kept as the person wrote it, so what keys off the provider (the router's
+		// reasoning and pinning options, the cache, the cost report) still sees an OpenRouter
+		// model as one. Only the transport changes.
+		cfg, transport = gatewayConfig(spec, route), ProviderNitpick
+	} else if cfg, err = providerConfig(ctx, spec); err != nil {
+		return nil, err
+	}
 
-	client, err := llms.New(spec.Provider, cfg)
+	client, err := llms.New(transport, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("build model %s/%s: %w", spec.Provider, spec.Model, err)
 	}
@@ -185,10 +214,12 @@ func BuildContext(ctx context.Context, spec config.ModelSpec) (*Client, error) {
 		return nil, errors.New("purchase budget and offline replay require a persistent response cache")
 	}
 	if dir := strings.TrimSpace(os.Getenv(EnvResponseCache)); dir != "" {
-		switch spec.Provider {
-		case ProviderOpenRouter:
+		switch {
+		case routed:
+			cfg = gatewayCacheConfig(spec, route)
+		case spec.Provider == ProviderOpenRouter:
 			cfg, err = openRouterConfig(cfg, os.Getenv)
-		case ProviderSynthetic:
+		case spec.Provider == ProviderSynthetic:
 			cfg, err = syntheticConfig(cfg, os.Getenv)
 		}
 		if err != nil {
@@ -275,6 +306,8 @@ type Roles struct {
 	// ledger is applied to clients built after UseLedger, so a route's model
 	// is recorded like the default one.
 	ledger Ledger
+	// tracer is applied the same way, so a route's model is traced too.
+	tracer telemetry.Tracer
 }
 
 // Each calls fn for every client the roles hold, the named ones first and
@@ -336,6 +369,9 @@ func (r *Roles) For(spec config.ModelSpec) (*Client, error) {
 	}
 	if r.ledger != nil {
 		c.UseLedger(r.ledger)
+	}
+	if r.tracer != nil {
+		c.UseTracer(r.tracer)
 	}
 	if r.clients == nil {
 		r.clients = map[string]*Client{}
@@ -517,6 +553,40 @@ func (c *Client) RejectsTemperature(err error, call []llms.CallOption) bool {
 // the same call with one was refused, so later calls leave the temperature out
 // from the start.
 func (c *Client) NoteNoTemperature() { c.noTemperature.Store(true) }
+
+// RefusesReasoningOff reports whether err is a provider's refusal to turn
+// reasoning off for the model. The refusal is final for that model: the same
+// request is refused every time.
+func RefusesReasoningOff(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "reasoning is mandatory for this endpoint")
+}
+
+// ReasoningOptions is call, with reasoning at the model's lowest effort in place of off when
+// this client has learned the model cannot be told to stop and call asks for it off. A caller
+// that talks to the model without Client's own retries uses it so a tool loop is not refused
+// on every step.
+func (c *Client) ReasoningOptions(call []llms.CallOption) []llms.CallOption {
+	if c.reasoningMandatory.Load() && askedReasoningOff(call) {
+		return c.mandatoryRetryOptions(call)
+	}
+	return call
+}
+
+// RetryReasoning decides whether a request that was refused is sent again. It is when err is
+// a provider's refusal to turn reasoning off and call asked for it; the refusal is learned,
+// and the options returned ask for the lowest effort instead.
+func (c *Client) RetryReasoning(err error, call []llms.CallOption) ([]llms.CallOption, bool) {
+	if !RefusesReasoningOff(err) || !askedReasoningOff(call) {
+		return nil, false
+	}
+	c.reasoningMandatory.Store(true)
+	c.logger().Warn("the model cannot turn reasoning off; sending again at its lowest effort", "model", c.String())
+	return c.mandatoryRetryOptions(call), true
+}
+
+// ReasoningIsMandatory reports whether this client has learned that its model
+// cannot be told to stop reasoning.
+func (c *Client) ReasoningIsMandatory() bool { return c.reasoningMandatory.Load() }
 
 // WithoutTemperature returns call with its temperature unset. Options apply in
 // order, so appending the unset is enough and no earlier option is edited.

@@ -145,8 +145,13 @@ func TestADiscardedPathCannotLeaveItsBullet(t *testing.T) {
 
 	published := renderSummary(report, nil)
 
-	if strings.Contains(published, "<img") {
+	// The path is shown, inside a code span, where GitHub shows it as text. What must not exist
+	// is the same markup outside one.
+	if strings.Contains(outsideCodeSpans(published), "<img") || strings.Count(outsideCodeSpans(published), "</details>") != strings.Count(outsideCodeSpans(published), "<details>") {
 		t.Errorf("raw HTML from the analyzer's path reached the published comment:\n%s", published)
+	}
+	if !strings.Contains(published, "<img src=x onerror=alert(1)>") {
+		t.Errorf("the path was not shown to the reader:\n%s", published)
 	}
 	for _, line := range strings.Split(published, "\n") {
 		if strings.Contains(line, "zz.go") && !strings.HasPrefix(strings.TrimSpace(line), "-") {
@@ -357,8 +362,11 @@ func TestAnUncoveredPathCannotLeaveItsBullet(t *testing.T) {
 
 	published := renderSummary(report, nil)
 
-	if strings.Contains(published, "<img") {
+	if strings.Contains(outsideCodeSpans(published), "<img") || strings.Count(outsideCodeSpans(published), "</details>") != strings.Count(outsideCodeSpans(published), "<details>") {
 		t.Errorf("raw HTML from a path reached the published comment:\n%s", published)
+	}
+	if !strings.Contains(published, "<img src=x onerror=alert(1)>") {
+		t.Errorf("the path was not shown to the reader:\n%s", published)
 	}
 	for _, line := range strings.Split(published, "\n") {
 		if strings.Contains(line, "zz.go") && !strings.HasPrefix(strings.TrimSpace(line), "-") {
@@ -538,7 +546,7 @@ func TestTheUncoveredListIsBoundedPerReason(t *testing.T) {
 // When every changed file is set aside there are no batches to send, so the
 // engine returns before any model or analyzer is asked anything and the
 // summary renders empty, at which point the forge publishes its own default
-// body, "open-nitpick found nothing to comment on", for a change nothing read.
+// body, "nitpick found nothing to comment on", for a change nothing read.
 // One file under vendor/ reaches it, and vendored code is compiled into the
 // binary.
 func TestAChangeNothingReviewedSaysSoRatherThanReadingClean(t *testing.T) {

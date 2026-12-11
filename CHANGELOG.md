@@ -1,5 +1,231 @@
 # Changelog
 
+## [3.6.0](https://github.com/nitpick-oss/nitpick/compare/v3.5.1...v3.6.0) (2026-12-09)
+
+
+### Features
+
+* **gateway:** enforce budgets, raises and the spend ledger ([#497](https://github.com/nitpick-oss/nitpick/issues/497)) ([e3c932f](https://github.com/nitpick-oss/nitpick/commit/e3c932f9fa09956a553c05fe4e037ab8fc091223))
+* **gateway:** record providers, models and prices ([#496](https://github.com/nitpick-oss/nitpick/issues/496)) ([d6da43a](https://github.com/nitpick-oss/nitpick/commit/d6da43a1d8ec36fd11df34b61b48ce4a0a412cab))
+* **gateway:** seal provider keys under a master key ([#495](https://github.com/nitpick-oss/nitpick/issues/495)) ([64d924b](https://github.com/nitpick-oss/nitpick/commit/64d924ba5b894f3645eef88eb9b31727d382d8f3))
+* **gateway:** serve chat completions and embeddings ([#498](https://github.com/nitpick-oss/nitpick/issues/498)) ([6c5aa0b](https://github.com/nitpick-oss/nitpick/commit/6c5aa0b336fbba7a7fcd4f4be6b94015aa9ba9a1))
+* **llm:** route requests through the server ([#499](https://github.com/nitpick-oss/nitpick/issues/499)) ([7507ac9](https://github.com/nitpick-oss/nitpick/commit/7507ac9ef20a04cf961f19c2d8c80e4dd3418465))
+* **ui:** manage providers, prices, budgets and requests ([#500](https://github.com/nitpick-oss/nitpick/issues/500)) ([8f62dad](https://github.com/nitpick-oss/nitpick/commit/8f62dad6b6a990ff64f73ceb4259e553b327b5f1))
+
+
+### Fixes
+
+* **ui:** drop the subtitle under the findings chart ([#494](https://github.com/nitpick-oss/nitpick/issues/494)) ([f8f9bca](https://github.com/nitpick-oss/nitpick/commit/f8f9bcaeea6728c7f4a5afa53a3cd80365ad67ea))
+* **ui:** drop the subtitle under the lines reviewed chart ([#492](https://github.com/nitpick-oss/nitpick/issues/492)) ([a04c382](https://github.com/nitpick-oss/nitpick/commit/a04c3823b50ad563629886fdb429677a7b0e67c9))
+
+## [3.5.1](https://github.com/nitpick-oss/nitpick/compare/v3.5.0...v3.5.1) (2026-12-07)
+
+
+### Fixes
+
+* **ui:** draw the usage charts in a color that shows on a dark card ([#479](https://github.com/nitpick-oss/nitpick/issues/479)) ([3697da0](https://github.com/nitpick-oss/nitpick/commit/3697da056858b2bd3a2b7b65c34563fff5ee4696))
+
+
+### Documentation
+
+* **notary:** say which subject a repository's identity rule must match ([#478](https://github.com/nitpick-oss/nitpick/issues/478)) ([e1abc16](https://github.com/nitpick-oss/nitpick/commit/e1abc16efd79f26eb0e0847beaf574058b151196))
+
+## [3.5.0](https://github.com/nitpick-oss/nitpick/compare/v3.4.0...v3.5.0) (2026-12-06)
+
+
+### Features
+
+* **action:** add notary, insights and observability inputs ([#475](https://github.com/nitpick-oss/nitpick/issues/475)) ([fb3f3cb](https://github.com/nitpick-oss/nitpick/commit/fb3f3cb1ed7cca9ba76f80b23d9e410c2fbaf669))
+* **login:** sign a command line in to a nitpick server ([#476](https://github.com/nitpick-oss/nitpick/issues/476)) ([5d0d27d](https://github.com/nitpick-oss/nitpick/commit/5d0d27daefb24f3909c785cd814fb89ddc69dc81))
+* **telemetry:** export review traces to OpenTelemetry and Langfuse ([#473](https://github.com/nitpick-oss/nitpick/issues/473)) ([fc47bb1](https://github.com/nitpick-oss/nitpick/commit/fc47bb1ce83aab6d6009033d812e7e7aaa4451c0))
+
+## [3.4.0](https://github.com/nitpick-oss/nitpick/compare/v3.3.0...v3.4.0) (2026-12-04)
+
+
+### Features
+
+* **autofix:** let a repository fix a partly checked finding ([#321](https://github.com/nitpick-oss/nitpick/issues/321)) ([#459](https://github.com/nitpick-oss/nitpick/issues/459)) ([5923dac](https://github.com/nitpick-oss/nitpick/commit/5923dacb08afaeddae579a210e71f5675bc1471a))
+* **fix:** tell the fix model a finding can be wrong ([#427](https://github.com/nitpick-oss/nitpick/issues/427)) ([dc52f31](https://github.com/nitpick-oss/nitpick/commit/dc52f31730291a2b880a16fef0ba3b80501eca54))
+* **insights:** count findings by category and show them ([#421](https://github.com/nitpick-oss/nitpick/issues/421)) ([a7e14ca](https://github.com/nitpick-oss/nitpick/commit/a7e14ca98b689ce6186c33471c9b6c1886259acc))
+* **insights:** keep lines and files read per review and show them ([#419](https://github.com/nitpick-oss/nitpick/issues/419)) ([1dd7262](https://github.com/nitpick-oss/nitpick/commit/1dd7262548926eca0d9848c2b131bc3a0a943a07))
+* **insights:** keep tokens and duration per review and show them ([#414](https://github.com/nitpick-oss/nitpick/issues/414)) ([d8de98a](https://github.com/nitpick-oss/nitpick/commit/d8de98a3e84108b9116bf479d8aa192bf802169e))
+* **insights:** keep what a review dropped, and serve it by page ([#353](https://github.com/nitpick-oss/nitpick/issues/353)) ([5c00f80](https://github.com/nitpick-oss/nitpick/commit/5c00f8044aa11a0bb0f1acfce136afc9eaaf478e)), closes [#290](https://github.com/nitpick-oss/nitpick/issues/290)
+* **insights:** page, filter, search and sort one review's findings ([#380](https://github.com/nitpick-oss/nitpick/issues/380)) ([ede6d4e](https://github.com/nitpick-oss/nitpick/commit/ede6d4e8f2e23d5b903f35e769cb3340bbb3ebcf))
+* **insights:** report the learnings a run held and list them per repo ([#422](https://github.com/nitpick-oss/nitpick/issues/422)) ([506b2b6](https://github.com/nitpick-oss/nitpick/commit/506b2b6b0a62e34b346b500486740bba8c93fc0a))
+* **insights:** store why a review did not finish and show it ([#406](https://github.com/nitpick-oss/nitpick/issues/406)) ([b2fb2d3](https://github.com/nitpick-oss/nitpick/commit/b2fb2d35921643665fcf4776fdd888b6dd813818))
+* **learn:** check a repository's default branch rules before accepting ([#437](https://github.com/nitpick-oss/nitpick/issues/437)) ([c138c3d](https://github.com/nitpick-oss/nitpick/commit/c138c3d3b662a3042be1ba58d4f553e88d45278c))
+* **learnings:** carry a draft in a comment and refuse an edited one ([#372](https://github.com/nitpick-oss/nitpick/issues/372)) ([73999c6](https://github.com/nitpick-oss/nitpick/commit/73999c6242668cf00d3ad921c3a8b9f265bbe6c2)), closes [#367](https://github.com/nitpick-oss/nitpick/issues/367)
+* **learnings:** draft an entry from a reply with scope forced in code ([#369](https://github.com/nitpick-oss/nitpick/issues/369)) ([91fd9cd](https://github.com/nitpick-oss/nitpick/commit/91fd9cd3cae41195aaad788d6e8727518b89ccba)), closes [#367](https://github.com/nitpick-oss/nitpick/issues/367)
+* **learn:** list a manifest's entries and say what is learned without a person ([#377](https://github.com/nitpick-oss/nitpick/issues/377)) ([b027a04](https://github.com/nitpick-oss/nitpick/commit/b027a048c7d609f35b3885478348b6959bcbe8bf))
+* **learn:** read what people did on findings after merge ([#387](https://github.com/nitpick-oss/nitpick/issues/387)) ([#389](https://github.com/nitpick-oss/nitpick/issues/389)) ([f6f8e4d](https://github.com/nitpick-oss/nitpick/commit/f6f8e4d31548a9b0bd1a442246bb633873e3b0fe))
+* **learn:** refuse accept when the default branch needs no review ([#435](https://github.com/nitpick-oss/nitpick/issues/435)) ([e670eac](https://github.com/nitpick-oss/nitpick/commit/e670eac9474c2464a0a46da99feb0eff5381933a))
+* **llm:** log how long a retried request took in all ([#426](https://github.com/nitpick-oss/nitpick/issues/426)) ([717850e](https://github.com/nitpick-oss/nitpick/commit/717850eec07dff993b271d84c37a69ba6f0725b1))
+* **overview:** group the findings chart by week or month ([#405](https://github.com/nitpick-oss/nitpick/issues/405)) ([feccad0](https://github.com/nitpick-oss/nitpick/commit/feccad0c10338f90385543c83e781cbd20476ac9))
+* **overview:** split findings per day by severity in the chart ([#383](https://github.com/nitpick-oss/nitpick/issues/383)) ([01dbbbc](https://github.com/nitpick-oss/nitpick/commit/01dbbbc6b03bab3788fbdcfbcece311f00374dc1))
+* **respond:** accept a drafted learning as a draft pull request that adds it ([#375](https://github.com/nitpick-oss/nitpick/issues/375)) ([95180a6](https://github.com/nitpick-oss/nitpick/commit/95180a6ef12526ddc1ad017ed860178c7f76700a))
+* **respond:** draft a learning from a reply, off unless the operator enables it ([#371](https://github.com/nitpick-oss/nitpick/issues/371)) ([eaa6c35](https://github.com/nitpick-oss/nitpick/commit/eaa6c3529e12ac4b338bcf38b1885f0c6bf67b65)), closes [#367](https://github.com/nitpick-oss/nitpick/issues/367)
+* **respond:** tell a person whose accept the answer cap dropped ([#379](https://github.com/nitpick-oss/nitpick/issues/379)) ([f5cf4b1](https://github.com/nitpick-oss/nitpick/commit/f5cf4b15d756f0fcae4cb457de1b329e3800546b))
+* **review:** add one fix prompt covering every finding in a review ([#450](https://github.com/nitpick-oss/nitpick/issues/450)) ([dc52a6b](https://github.com/nitpick-oss/nitpick/commit/dc52a6b02970550c165316ad88b27b56beb9cca9))
+* **review:** check a finding on a widely called function against part of its evidence ([#345](https://github.com/nitpick-oss/nitpick/issues/345)) ([758cbb0](https://github.com/nitpick-oss/nitpick/commit/758cbb0e6b77181f7501ddee804fe04ef2e3addd)), closes [#321](https://github.com/nitpick-oss/nitpick/issues/321)
+* **review:** group the finding index by severity with counts ([#438](https://github.com/nitpick-oss/nitpick/issues/438)) ([8f2ef44](https://github.com/nitpick-oss/nitpick/commit/8f2ef448d0cfc2cefa7db6bfff7db8e1aa2830ea))
+* **review:** list off-diff findings in the finding index ([#453](https://github.com/nitpick-oss/nitpick/issues/453)) ([4630e64](https://github.com/nitpick-oss/nitpick/commit/4630e6424286ceafc0992f010ec40e1404f9bd60))
+* **review:** measure fencing the main review diff behind a switch ([#462](https://github.com/nitpick-oss/nitpick/issues/462)) ([daf17e2](https://github.com/nitpick-oss/nitpick/commit/daf17e255451c06fb0596b42be60bdbec7742826))
+* **review:** say in the summary when expert answers were unusable ([#366](https://github.com/nitpick-oss/nitpick/issues/366)) ([2ed7f72](https://github.com/nitpick-oss/nitpick/commit/2ed7f725ebcee27e0c4b35c6c22eeccfeb8a997f))
+* **review:** say when findings were put to no expert ([#408](https://github.com/nitpick-oss/nitpick/issues/408)) ([8cd4c0a](https://github.com/nitpick-oss/nitpick/commit/8cd4c0a5a7759c9c5520838af20fec63a7579512)), closes [#403](https://github.com/nitpick-oss/nitpick/issues/403)
+* **review:** say whether an unpublished claim came from stored progress ([#392](https://github.com/nitpick-oss/nitpick/issues/392)) ([c34a450](https://github.com/nitpick-oss/nitpick/commit/c34a45007be90ad337ee6f7f1398ebf41535df12))
+* **ui:** add a mock hub for working on the UI without a server ([#325](https://github.com/nitpick-oss/nitpick/issues/325)) ([d1c5979](https://github.com/nitpick-oss/nitpick/commit/d1c5979e878a8115122bb87e67cf5f1b2e885871)), closes [#290](https://github.com/nitpick-oss/nitpick/issues/290)
+* **ui:** add a pager above and below every table ([#317](https://github.com/nitpick-oss/nitpick/issues/317)) ([b253114](https://github.com/nitpick-oss/nitpick/commit/b2531145446686ce768c4e231f83bbd8257e9a7b)), closes [#316](https://github.com/nitpick-oss/nitpick/issues/316)
+* **ui:** chart the reviews of each period on the overview ([#420](https://github.com/nitpick-oss/nitpick/issues/420)) ([2e565b6](https://github.com/nitpick-oss/nitpick/commit/2e565b6f56bf56427d35bc1bca496d651ff371d8))
+* **ui:** list each repository's learnings and show their entries ([#424](https://github.com/nitpick-oss/nitpick/issues/424)) ([9dce6f2](https://github.com/nitpick-oss/nitpick/commit/9dce6f2f18d283ffd9aa83800d6c8164244bc8d9))
+* **ui:** list the server's settings read-only for an administrator ([#430](https://github.com/nitpick-oss/nitpick/issues/430)) ([f0deec9](https://github.com/nitpick-oss/nitpick/commit/f0deec9c1d1303ae92b64cff47bceb786f702152))
+* **ui:** open a review's pull request from the hub ([#354](https://github.com/nitpick-oss/nitpick/issues/354)) ([3009ac8](https://github.com/nitpick-oss/nitpick/commit/3009ac8a2fd4c1ccaca3d220453238becabf3c2c)), closes [#290](https://github.com/nitpick-oss/nitpick/issues/290)
+* **vcs:** propose one change to the learnings manifest as a draft pull request ([#373](https://github.com/nitpick-oss/nitpick/issues/373)) ([05e83ff](https://github.com/nitpick-oss/nitpick/commit/05e83ffb9058f32fef946253ef73f5cb3565f6d2))
+
+
+### Fixes
+
+* **autofix:** keep a suggestion's indentation and refuse an unformatted Go file ([#326](https://github.com/nitpick-oss/nitpick/issues/326)) ([639a68a](https://github.com/nitpick-oss/nitpick/commit/639a68aa089c9d5388bffa77ed351a5ff53a6f91))
+* **ci:** pass the App credentials to the action as inputs ([#322](https://github.com/nitpick-oss/nitpick/issues/322)) ([54085f4](https://github.com/nitpick-oss/nitpick/commit/54085f467c294a49742f8daade4fffef703c1369))
+* **ci:** read the aside file before the new binary removes it ([#433](https://github.com/nitpick-oss/nitpick/issues/433)) ([71c67d8](https://github.com/nitpick-oss/nitpick/commit/71c67d82e8ef0e0c377776916f30e5f315a61c1b))
+* **deploy:** restart server pods when the generated database password changes ([#384](https://github.com/nitpick-oss/nitpick/issues/384)) ([7ab5449](https://github.com/nitpick-oss/nitpick/commit/7ab54492878ddaded9c536d832bb65dd49ae020d))
+* **linters:** name a lintable file git marks binary in the uncovered list ([#457](https://github.com/nitpick-oss/nitpick/issues/457)) ([576c02c](https://github.com/nitpick-oss/nitpick/commit/576c02c8ece9d61e99a0fe9d13561271b711d4c6))
+* **llm:** retry a tool call the model refused for turning reasoning off ([#357](https://github.com/nitpick-oss/nitpick/issues/357)) ([4c788f3](https://github.com/nitpick-oss/nitpick/commit/4c788f36b21cddfab393916a03f32a74eef4df51)), closes [#274](https://github.com/nitpick-oss/nitpick/issues/274)
+* **md:** escape once per context with one set of helpers ([#365](https://github.com/nitpick-oss/nitpick/issues/365)) ([fd4fd85](https://github.com/nitpick-oss/nitpick/commit/fd4fd8555c9e5c0d17544263c856fb930f32a8a5))
+* **practices:** report a lintable file marked binary as an analyzer gap ([#455](https://github.com/nitpick-oss/nitpick/issues/455)) ([cf9741c](https://github.com/nitpick-oss/nitpick/commit/cf9741c820c8cd6fe52b979d3d14516b92f6375b))
+* **respond:** stop a model-calling comment when the answer count fails ([#381](https://github.com/nitpick-oss/nitpick/issues/381)) ([#399](https://github.com/nitpick-oss/nitpick/issues/399)) ([3633bcc](https://github.com/nitpick-oss/nitpick/commit/3633bcc3816a7e67bde04e4b8acfc7b03d66e22d))
+* **review:** bound every notice the summary keeps whole ([#364](https://github.com/nitpick-oss/nitpick/issues/364)) ([773f3cf](https://github.com/nitpick-oss/nitpick/commit/773f3cff307f17a57bf142ff58659354f778cf6c))
+* **review:** bound the skip lists so the practices block survives the body limit ([#346](https://github.com/nitpick-oss/nitpick/issues/346)) ([e884e6c](https://github.com/nitpick-oss/nitpick/commit/e884e6cf639d05c57751ad6f20b7b46f27446c97)), closes [#339](https://github.com/nitpick-oss/nitpick/issues/339)
+* **review:** check the Go of the whole change on an incremental review ([#360](https://github.com/nitpick-oss/nitpick/issues/360)) ([3353bdd](https://github.com/nitpick-oss/nitpick/commit/3353bdd74e582a4c0461e3d5eea4d3345e0121b1)), closes [#358](https://github.com/nitpick-oss/nitpick/issues/358)
+* **review:** count only unread skips against analyzer coverage ([#423](https://github.com/nitpick-oss/nitpick/issues/423)) ([9d62b1b](https://github.com/nitpick-oss/nitpick/commit/9d62b1bb01a83c25634b2f5fd27f432272b69122))
+* **review:** do not fail the review over evidence too large for an expert ([#334](https://github.com/nitpick-oss/nitpick/issues/334)) ([5fa47ab](https://github.com/nitpick-oss/nitpick/commit/5fa47abbb6b29e9a656ac0afc5dd8a301ca6d0de)), closes [#321](https://github.com/nitpick-oss/nitpick/issues/321)
+* **review:** do not fail the review over one expert answer it cannot use ([#355](https://github.com/nitpick-oss/nitpick/issues/355)) ([0e85df7](https://github.com/nitpick-oss/nitpick/commit/0e85df7d668e14531b35da1cd9f9c022009db44d)), closes [#314](https://github.com/nitpick-oss/nitpick/issues/314)
+* **review:** do not offer a Go suggestion gofmt would rewrite as one click ([#348](https://github.com/nitpick-oss/nitpick/issues/348)) ([8fe429c](https://github.com/nitpick-oss/nitpick/commit/8fe429ca1d08894ef00da8fab066f10fdcd89914)), closes [#327](https://github.com/nitpick-oss/nitpick/issues/327)
+* **review:** do not run queued work for a run that was already cancelled ([#351](https://github.com/nitpick-oss/nitpick/issues/351)) ([fdc0a8d](https://github.com/nitpick-oss/nitpick/commit/fdc0a8da010f0e787134fdb844239cea95d7379a)), closes [#342](https://github.com/nitpick-oss/nitpick/issues/342)
+* **review:** do not validate a finding after its run was cancelled ([#343](https://github.com/nitpick-oss/nitpick/issues/343)) ([9a7aba0](https://github.com/nitpick-oss/nitpick/commit/9a7aba07c6a16d3fdda7f98ff34fe05d91794e80)), closes [#335](https://github.com/nitpick-oss/nitpick/issues/335)
+* **review:** fence the diff the router reads and say it is data ([#445](https://github.com/nitpick-oss/nitpick/issues/445)) ([bd1ca75](https://github.com/nitpick-oss/nitpick/commit/bd1ca752fc0af2dda50f96d40f6e3bd33b53657d))
+* **review:** fence the findings and diff the deep critique grades ([#446](https://github.com/nitpick-oss/nitpick/issues/446)) ([5b4efec](https://github.com/nitpick-oss/nitpick/commit/5b4efec8db677c4cdf4c2b37a1668f060430e1a1))
+* **review:** fence the findings list the triage model reads ([#448](https://github.com/nitpick-oss/nitpick/issues/448)) ([3ca2e9f](https://github.com/nitpick-oss/nitpick/commit/3ca2e9f38ca0e1e5a11ca8780d2aa14c25bcd2ce))
+* **review:** fence the findings the residual approval judge reads ([#440](https://github.com/nitpick-oss/nitpick/issues/440)) ([78f6416](https://github.com/nitpick-oss/nitpick/commit/78f64164e5ffe1c87ca70b8705e0f3c4adc8b4d7))
+* **review:** flatten the class in both fix prompts and say where they stop ([#452](https://github.com/nitpick-oss/nitpick/issues/452)) ([24e4bd9](https://github.com/nitpick-oss/nitpick/commit/24e4bd9837b050ffee45019fb3f677d3f07957ca))
+* **review:** flatten the path and severity in the validation request ([#444](https://github.com/nitpick-oss/nitpick/issues/444)) ([859e7b0](https://github.com/nitpick-oss/nitpick/commit/859e7b078d5fbb0d462c6215f694de3db40729f9))
+* **review:** flatten the path in the per-finding fix prompt ([#451](https://github.com/nitpick-oss/nitpick/issues/451)) ([019064f](https://github.com/nitpick-oss/nitpick/commit/019064fa49c811ee0010fa2ecbcbf08531fed240))
+* **review:** keep the practices block inside the summary size the forge keeps ([#349](https://github.com/nitpick-oss/nitpick/issues/349)) ([1e719d5](https://github.com/nitpick-oss/nitpick/commit/1e719d5df202d1e42a3faed08e3dad5c10a4951e)), closes [#347](https://github.com/nitpick-oss/nitpick/issues/347)
+* **review:** log the findings that fail the practices gate ([#340](https://github.com/nitpick-oss/nitpick/issues/340)) ([25081ca](https://github.com/nitpick-oss/nitpick/commit/25081cac33165330c1c119f10166d33bcdfe1f41)), closes [#311](https://github.com/nitpick-oss/nitpick/issues/311)
+* **review:** name the cause when a run errors with no failed stage ([#412](https://github.com/nitpick-oss/nitpick/issues/412)) ([e071821](https://github.com/nitpick-oss/nitpick/commit/e071821768b930b0a1c91ca977eaa105199417d3))
+* **review:** name what made a review incomplete in the log ([#397](https://github.com/nitpick-oss/nitpick/issues/397)) ([5d1970d](https://github.com/nitpick-oss/nitpick/commit/5d1970d46c88d395e185ebd96fa9c72897136862))
+* **review:** publish a suggestion with the indentation of the lines it replaces ([#336](https://github.com/nitpick-oss/nitpick/issues/336)) ([72236bf](https://github.com/nitpick-oss/nitpick/commit/72236bfd46c15b414c5462c432846d1efa15cc3f)), closes [#327](https://github.com/nitpick-oss/nitpick/issues/327)
+* **review:** say in both fix prompts where the finding text came from ([#458](https://github.com/nitpick-oss/nitpick/issues/458)) ([9f9c5e0](https://github.com/nitpick-oss/nitpick/commit/9f9c5e0a6480befd10ba2f6bd81f5935c2c6c0f0))
+* **review:** stop every semaphore wait from granting a finished request ([#359](https://github.com/nitpick-oss/nitpick/issues/359)) ([73da030](https://github.com/nitpick-oss/nitpick/commit/73da030007ea5a10751fbcfa8a76afe8d8f075b8))
+* **ui:** link the unfinished-reviews banner with an icon, not 'See them' ([#396](https://github.com/nitpick-oss/nitpick/issues/396)) ([4aeb2b4](https://github.com/nitpick-oss/nitpick/commit/4aeb2b490f8adde39832b4fada795183cccb8f06)), closes [#395](https://github.com/nitpick-oss/nitpick/issues/395)
+* **ui:** say what to do first on the empty notary page ([#393](https://github.com/nitpick-oss/nitpick/issues/393)) ([#400](https://github.com/nitpick-oss/nitpick/issues/400)) ([2facada](https://github.com/nitpick-oss/nitpick/commit/2facada4a6e8f797ee48ed97d22a820961e49ad2))
+
+
+### Documentation
+
+* **findings:** measure a 100-file review on deepseek after the retry ([#425](https://github.com/nitpick-oss/nitpick/issues/425)) ([169e538](https://github.com/nitpick-oss/nitpick/commit/169e538f6b069dd26ee547c781c2b737a874ae99))
+* **findings:** measure recall when the first call is cut at the cap ([#431](https://github.com/nitpick-oss/nitpick/issues/431)) ([3df4095](https://github.com/nitpick-oss/nitpick/commit/3df409592ae030fdeabd1b269f393b7e598165e2))
+* **findings:** measure whether the output cap cuts off expert checks ([#398](https://github.com/nitpick-oss/nitpick/issues/398)) ([f8e2d21](https://github.com/nitpick-oss/nitpick/commit/f8e2d218194327369f621763e3ab6835a31a9247))
+* **findings:** measure why a review's expert stage had no answers ([#411](https://github.com/nitpick-oss/nitpick/issues/411)) ([5d932e0](https://github.com/nitpick-oss/nitpick/commit/5d932e04fa7a928aa4f5b0ba15a7fce15b2a72e1)), closes [#409](https://github.com/nitpick-oss/nitpick/issues/409)
+* **findings:** record a second model on the hide study ([#391](https://github.com/nitpick-oss/nitpick/issues/391)) ([9777be8](https://github.com/nitpick-oss/nitpick/commit/9777be8ef61c00516b03a3363581e71ce7ed8e4b))
+* **findings:** rerun the description channel at 52 runs ([#466](https://github.com/nitpick-oss/nitpick/issues/466)) ([3febcc2](https://github.com/nitpick-oss/nitpick/commit/3febcc223976fc94fc4ba624812faa16aa12918c))
+* **review:** state that an author may skip and how to turn it off ([#441](https://github.com/nitpick-oss/nitpick/issues/441)) ([e95cb1a](https://github.com/nitpick-oss/nitpick/commit/e95cb1adbb13e25945e417087c4c20652cb9d2e1))
+* rewrite the database sections in short sentences ([#284](https://github.com/nitpick-oss/nitpick/issues/284)) ([c58fa62](https://github.com/nitpick-oss/nitpick/commit/c58fa62eda23e510842ce39c7868fe549642ded2))
+* say what the notary does in plain sentences ([#283](https://github.com/nitpick-oss/nitpick/issues/283)) ([3ccd6ef](https://github.com/nitpick-oss/nitpick/commit/3ccd6ef7d0b90067e8dfa24be1e73bf21ca160a8))
+* **trust-model:** record that the main review diff is not fenced and why ([#447](https://github.com/nitpick-oss/nitpick/issues/447)) ([57453bc](https://github.com/nitpick-oss/nitpick/commit/57453bcf5e4687e48fb383bcf3cb55788cbab012))
+* **trust-model:** record what a live run of learning from replies showed ([#434](https://github.com/nitpick-oss/nitpick/issues/434)) ([c038bdd](https://github.com/nitpick-oss/nitpick/commit/c038bddcb5a081387100516660a92c0834f20812))
+* **trust-model:** say why instructions are not in an untrusted marker ([#449](https://github.com/nitpick-oss/nitpick/issues/449)) ([57a0425](https://github.com/nitpick-oss/nitpick/commit/57a042573db33ee514c2e6fa878ccdd176e6b3d0))
+* **trust-model:** state the model risk for a merged change, not a pull request ([#385](https://github.com/nitpick-oss/nitpick/issues/385)) ([679e4b7](https://github.com/nitpick-oss/nitpick/commit/679e4b7b5aa4dcd9a82e5c41da6aa0c27765d5c0))
+* **trust:** record the one caller of prompt.Options.Repository ([#461](https://github.com/nitpick-oss/nitpick/issues/461)) ([1b9ab38](https://github.com/nitpick-oss/nitpick/commit/1b9ab38e4c8c057ad4d5e8f7376b3d57d8b072fd))
+* **ui:** say what a record is when the Records page is empty ([#376](https://github.com/nitpick-oss/nitpick/issues/376)) ([2b2f8a3](https://github.com/nitpick-oss/nitpick/commit/2b2f8a31efd9217c97b190380de8e75a158b3ade))
+
+## [3.3.0](https://github.com/nitpick-oss/nitpick/compare/v3.2.0...v3.3.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** MariaDB and MySQL 5.7 are refused at start. A MySQL table that role bindings or SCIM use, and that compares strings without regard to case, stops the server until it is converted or -allow-inexact-tables is passed.
+
+### Features
+
+* **fix:** fix published findings automatically, with checks and write guards ([#287](https://github.com/nitpick-oss/nitpick/issues/287)) ([f5832cc](https://github.com/nitpick-oss/nitpick/commit/f5832cc474f1120e2eae4d0c9a455900ec8ae2fd)), closes [#294](https://github.com/nitpick-oss/nitpick/issues/294) [#285](https://github.com/nitpick-oss/nitpick/issues/285)
+* **review:** sticky summary, finding index and severity badges ([#297](https://github.com/nitpick-oss/nitpick/issues/297)) ([08105be](https://github.com/nitpick-oss/nitpick/commit/08105bed61d6c8e6b339f295381f8632add0c922)), closes [#290](https://github.com/nitpick-oss/nitpick/issues/290)
+* **server:** add OAuth 2.0, SCIM 2.0 and role-based access control ([#286](https://github.com/nitpick-oss/nitpick/issues/286)) ([f96f252](https://github.com/nitpick-oss/nitpick/commit/f96f2529414f96216bc51b61516e076d95550e44))
+* **server:** let an administrator make machine tokens from the UI ([#316](https://github.com/nitpick-oss/nitpick/issues/316)) ([d0f9750](https://github.com/nitpick-oss/nitpick/commit/d0f9750dae36341070a80b79d3486d009d807ce4))
+
+
+### Fixes
+
+* **autofix:** let a test name a fixture secret when a call builds it ([#312](https://github.com/nitpick-oss/nitpick/issues/312)) ([fb55f03](https://github.com/nitpick-oss/nitpick/commit/fb55f03c430a9a1212de48a18b16221047254c6a)), closes [#294](https://github.com/nitpick-oss/nitpick/issues/294)
+* **autofix:** treat a check the sandbox could not start as not run ([#313](https://github.com/nitpick-oss/nitpick/issues/313)) ([f564606](https://github.com/nitpick-oss/nitpick/commit/f56460644d6a9b218651a5b0f99634a96ab0b9c5))
+
+
+### Documentation
+
+* compare fast-review, review and deep-review with percentages ([#288](https://github.com/nitpick-oss/nitpick/issues/288)) ([2907cbc](https://github.com/nitpick-oss/nitpick/commit/2907cbc29c4ec28b875b9c08787aac5273cbc88c))
+* **comparison:** say learnings are opt-in and list what a comment carries ([#309](https://github.com/nitpick-oss/nitpick/issues/309)) ([c1fe1fd](https://github.com/nitpick-oss/nitpick/commit/c1fe1fd333ddb41bd8763614f463d08882bcaddf))
+
+## [3.2.0](https://github.com/nitpick-oss/nitpick/compare/v3.1.0...v3.2.0) (2026-11-30)
+
+
+### Features
+
+* **server:** run from the file plus the settings in the database ([#299](https://github.com/nitpick-oss/nitpick/issues/299)) ([9dce141](https://github.com/nitpick-oss/nitpick/commit/9dce141ff58e64c40388200ac32893e24fc1fdac))
+
+## [3.1.0](https://github.com/nitpick-oss/nitpick/compare/v3.0.0...v3.1.0) (2026-11-30)
+
+
+### Features
+
+* **server:** store settings in the database, the file overriding ([#298](https://github.com/nitpick-oss/nitpick/issues/298)) ([c1572e3](https://github.com/nitpick-oss/nitpick/commit/c1572e35428f933769960eda2e292ec42ceee95f))
+* **ui:** use the nitpick logo for the tab icon, sidebar and sign-in ([#296](https://github.com/nitpick-oss/nitpick/issues/296)) ([3b990ea](https://github.com/nitpick-oss/nitpick/commit/3b990ead72680608c3770b8ee12daed2f6ae6c6c))
+
+
+### Fixes
+
+* **release:** keep the checkout credentials from overriding the App token ([#281](https://github.com/nitpick-oss/nitpick/issues/281)) ([cf81fa4](https://github.com/nitpick-oss/nitpick/commit/cf81fa43b34b82e580c7c73ff4ef7a2a41440d3a))
+* **release:** move the major tag with the App token ([#279](https://github.com/nitpick-oss/nitpick/issues/279)) ([20bf399](https://github.com/nitpick-oss/nitpick/commit/20bf399d5466fa734cc67f104f3025721563f7a8))
+
+## [3.0.0](https://github.com/nitpick-oss/nitpick/compare/v2.10.0...v3.0.0) (2026-11-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** the server does not start without a database. Give it -database-url or NITPICK_DATABASE_URL (postgres:// or mysql://). The -data flag and the file stores are removed, and the container image no longer has a /data volume. Copy an existing data directory in once with nitpick-server import -data-dir DIR. Sessions are not copied, so everyone signs in again. The Helm chart drops persistence.* for database.* and externalDatabase.*. See docs/notary.md and docs/server.md.
+* **server:** nitpick-server replaces the nitpick-notary command. The flags, NITPICK_NOTARY_TOKENS and the routes are unchanged, but the data directory is not: records live in a database and need -database-url. The container image and the helm chart are renamed to nitpick-server; the old tags stay on the registry and get no new versions. See docs/notary.md for the migration.
+
+### Features
+
+* **insights:** add the insights hub, hotspot tracking and an MCP endpoint ([#261](https://github.com/nitpick-oss/nitpick/issues/261)) ([873dd0c](https://github.com/nitpick-oss/nitpick/commit/873dd0c2e95a535cc4e0d9a073ebd5f02afdfc97)), closes [#260](https://github.com/nitpick-oss/nitpick/issues/260)
+* **install:** host install scripts on GitHub Pages ([#252](https://github.com/nitpick-oss/nitpick/issues/252)) ([4070bc6](https://github.com/nitpick-oss/nitpick/commit/4070bc6381f948e2ef9624ca5339abbdd96d4337))
+* **respond:** add /nitpick as a trigger beside the mention ([#256](https://github.com/nitpick-oss/nitpick/issues/256)) ([fff16bb](https://github.com/nitpick-oss/nitpick/commit/fff16bb3a68896c33946474cbb3821b5d31c70c4)), closes [#241](https://github.com/nitpick-oss/nitpick/issues/241)
+* **respond:** make [@nitpick-review](https://github.com/nitpick-review) the default mention ([2329fc5](https://github.com/nitpick-oss/nitpick/commit/2329fc5ce045c0641145cf2e7afe0e1a056fa9c4))
+* **review:** cap design tasks by rank and say which were left out ([#273](https://github.com/nitpick-oss/nitpick/issues/273)) ([b7bd770](https://github.com/nitpick-oss/nitpick/commit/b7bd770d53ad8d814f0bfbd5b08d6036b292c32a)), closes [#272](https://github.com/nitpick-oss/nitpick/issues/272)
+* **server:** add nitpick-server, a component host with the hub UI and sign-in ([#258](https://github.com/nitpick-oss/nitpick/issues/258)) ([f49be1a](https://github.com/nitpick-oss/nitpick/commit/f49be1ae3a711f9c864f8249db31f8d61efd02ec))
+* **server:** keep all state in Postgres or MySQL and run replicas ([#277](https://github.com/nitpick-oss/nitpick/issues/277)) ([22502d2](https://github.com/nitpick-oss/nitpick/commit/22502d2819e800411398b7ccd603e0f561d7d31c))
+* **server:** rebuild the hub UI on React, Tailwind and shadcn/ui ([#264](https://github.com/nitpick-oss/nitpick/issues/264)) ([7f10680](https://github.com/nitpick-oss/nitpick/commit/7f106804ecff463c668eee2f652c3eb821e99e71)), closes [#263](https://github.com/nitpick-oss/nitpick/issues/263)
+* **upgrade:** add nitpick upgrade, verified against checksums and Sigstore ([#257](https://github.com/nitpick-oss/nitpick/issues/257)) ([6e62b20](https://github.com/nitpick-oss/nitpick/commit/6e62b20fbd7acd20a0abbc28b631f11893b0507e)), closes [#246](https://github.com/nitpick-oss/nitpick/issues/246)
+
+
+### Fixes
+
+* **llm:** retry a must-reason model at low effort with a larger cap ([#254](https://github.com/nitpick-oss/nitpick/issues/254)) ([f764af0](https://github.com/nitpick-oss/nitpick/commit/f764af0b3b7c376888c9f10c99e44275dfee929d))
+* **server:** keep the SAML cookie and harden sign-in and upgrade ([#262](https://github.com/nitpick-oss/nitpick/issues/262)) ([9c2d5f5](https://github.com/nitpick-oss/nitpick/commit/9c2d5f541c8d8c8404b41851ead38f7efac96033)), closes [#259](https://github.com/nitpick-oss/nitpick/issues/259)
+
+## [2.10.0](https://github.com/nitpick-oss/nitpick/compare/v2.9.0...v2.10.0) (2026-11-26)
+
+
+### Features
+
+* **notary:** add a container image, compose file and helm chart ([#243](https://github.com/nitpick-oss/nitpick/issues/243)) ([ae07e9f](https://github.com/nitpick-oss/nitpick/commit/ae07e9ff06f4447847c6efeff1e47097d5072d18))
+* **notary:** add the review record store and its server ([#237](https://github.com/nitpick-oss/nitpick/issues/237)) ([765e711](https://github.com/nitpick-oss/nitpick/commit/765e711e45ffb70f1d44b9545f9c308c73ad8b13))
+* **notary:** record, replay and resume reviews through the notary ([#239](https://github.com/nitpick-oss/nitpick/issues/239)) ([baaee64](https://github.com/nitpick-oss/nitpick/commit/baaee643687799f30c75cb559dd06e5f183d238f))
+
+
+### Fixes
+
+* **notary:** stop release-please managing the chart, use a dev version ([#249](https://github.com/nitpick-oss/nitpick/issues/249)) ([a554fb4](https://github.com/nitpick-oss/nitpick/commit/a554fb4feca4fd944f72a3446f9616dfd8db4732))
+* **review:** judge the whole change when design-boundaries is unavailable ([#236](https://github.com/nitpick-oss/nitpick/issues/236)) ([29d686d](https://github.com/nitpick-oss/nitpick/commit/29d686d6a596bb2b1d497fdef32d40a04c4d99cc)), closes [#235](https://github.com/nitpick-oss/nitpick/issues/235)
+
 ## [2.9.0](https://github.com/nitpick-oss/nitpick/compare/v2.8.0...v2.9.0) (2026-11-25)
 
 

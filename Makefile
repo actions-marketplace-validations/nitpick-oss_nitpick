@@ -15,6 +15,20 @@ build:
 install:
 	go install -ldflags '$(LDFLAGS)' $(PKG)
 
+# The hub UI: the web app under ui/ is built with Node, then copied into the
+# directory the server embeds. A go build without it produces a server whose UI
+# pages say the UI was not built; the release image runs both steps. Dependencies
+# install from the lockfile with install scripts off.
+.PHONY: ui
+ui:
+	cd ui && npm ci --ignore-scripts --no-audit --no-fund && npm run build
+	go run ./internal/server/uibuild
+
+# nitpick-server with the UI in it.
+.PHONY: server
+server: ui
+	go build -ldflags '$(LDFLAGS)' -o bin/nitpick-server ./cmd/nitpick-server
+
 # Cross-compiled release binaries, named the way action.yml downloads them:
 #   dist/nitpick_<version>_<os>_<arch>[.exe]  plus dist/checksums.txt
 # The release workflow and CI both run this target, so a binary built for a
@@ -72,6 +86,8 @@ docs: docs-reference
 	# production until this line. logo.jpg joined them: 94 KB of the published
 	# site that no page, template or stylesheet names.
 	cp -r website/assets .website/assets && rm -rf .website/assets/logo-candidates .website/assets/logo.jpg
+	# The install scripts are served as they are, at /install.sh and /install.ps1.
+	cp website/install.sh website/install.ps1 .website/
 	for f in $$(find .website/docs -name '*.md'); do sed -E -e 's#\]\(\.\./(internal|cmd|action|notes|\.github)/#](https://github.com/nitpick-oss/nitpick/blob/main/\1/#g' "$$f" > "$$f.tmp" && mv "$$f.tmp" "$$f"; done
 	mkdocs build
 	# edit_uri is resolved against the staged path, so a page staged under a

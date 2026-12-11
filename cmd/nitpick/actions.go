@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -172,7 +172,7 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 		return
 	}
 	var b strings.Builder
-	b.WriteString("## open-nitpick\n\n")
+	b.WriteString("## nitpick\n\n")
 	if note != "" {
 		fmt.Fprintf(&b, "> %s\n\n", note)
 	}
@@ -202,11 +202,11 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 		findings := append([]review.Finding(nil), report.Findings...)
 		sort.SliceStable(findings, func(i, j int) bool { return findings[i].Sev().Rank() > findings[j].Sev().Rank() })
 		for _, f := range findings {
-			where := review.PathSpan(fmt.Sprintf("%s:%d", f.Path, f.Line))
+			where := md.CodeCell(fmt.Sprintf("%s:%d", f.Path, f.Line))
 			if ref.Owner != "" && ref.Number > 0 {
-				where = fmt.Sprintf("[%s](https://github.com/%s/%s/pull/%d/files)", review.PathSpan(fmt.Sprintf("%s:%d", f.Path, f.Line)), ref.Owner, ref.Repo, ref.Number)
+				where = fmt.Sprintf("[%s](https://github.com/%s/%s/pull/%d/files)", md.CodeCell(fmt.Sprintf("%s:%d", f.Path, f.Line)), ref.Owner, ref.Repo, ref.Number)
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Sev(), where, mdCell(f.Title))
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Sev(), where, md.Literal(f.Title))
 		}
 		b.WriteString("\n")
 	}
@@ -214,15 +214,15 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 		fmt.Fprintf(&b, "%d finding(s) were already posted by an earlier review and were not posted again.\n\n", n)
 	}
 	if len(report.Incomplete) > 0 {
-		fmt.Fprintf(&b, "**Not reviewed** (a batch failed): %s\n\n", mdCell(strings.Join(report.Incomplete, ", ")))
+		fmt.Fprintf(&b, "**Not reviewed** (a batch failed): %s\n\n", md.Literal(strings.Join(report.Incomplete, ", ")))
 	}
 	for _, st := range report.Stages {
-		fmt.Fprintf(&b, "**Stage did not complete**: %s (%s)\n\n", mdCell(st.Stage), mdCell(st.Reason))
+		fmt.Fprintf(&b, "**Stage did not complete**: %s (%s)\n\n", md.Literal(st.Stage), md.Literal(st.Reason))
 	}
 	if len(report.Linters) > 0 {
 		b.WriteString("<details><summary>Analyzers</summary>\n\n")
 		for _, s := range report.Linters {
-			fmt.Fprintf(&b, "- %s — %s: %s\n", s.Linter, s.Outcome, mdCell(s.State))
+			fmt.Fprintf(&b, "- %s — %s: %s\n", s.Linter, s.Outcome, md.Literal(s.State))
 		}
 		b.WriteString("\n</details>\n\n")
 	}
@@ -236,12 +236,6 @@ func countsOr(c review.Counts, empty string) string {
 	return empty
 }
 
-// mdCell keeps a value inside one table cell: no pipes, no newlines.
-func mdCell(s string) string {
-	s = strings.ReplaceAll(s, "|", "\\|")
-	return strings.Join(strings.Fields(s), " ")
-}
-
 // fastReviewSkippedFiles reports whether the bounded plan left a changed file
 // unread. Ordinary planner exclusions cannot name reviewable change coverage.
 func fastReviewSkippedFiles(report *review.Report) bool {
@@ -249,9 +243,7 @@ func fastReviewSkippedFiles(report *review.Report) bool {
 		return false
 	}
 	for _, skip := range report.Plan.Skipped {
-		switch skip.Reason {
-		case bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonBinary, bundle.ReasonDeleted, bundle.ReasonNoChanges:
-		default:
+		if !skip.Ordinary() {
 			return true
 		}
 	}

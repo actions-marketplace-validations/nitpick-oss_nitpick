@@ -439,19 +439,25 @@ func TestReviewBoundaryApplicabilityKeepsMissingGoInputsIncomplete(t *testing.T)
 		file         *diff.File
 		inapplicable bool
 		reRead       bool
+		examined     bool
 	}{
-		{"empty diff", nil, false, true},
-		{"documentation", &diff.File{Path: "README.md"}, true, true},
+		{"empty diff", nil, false, true, false},
+		{"documentation", &diff.File{Path: "README.md"}, true, true, false},
 		// An incremental run that moved nothing re-reads no file, so Files is
 		// empty while the change is still the documentation edit.
-		{"documentation not re-read", &diff.File{Path: "README.md"}, true, false},
-		{"source not re-read", &diff.File{Path: "api.go"}, false, false},
-		{"configuration", &diff.File{Path: ".nitpick.yaml"}, true, true},
-		{"missing source", &diff.File{Path: "missing.go"}, false, true},
-		{"deleted source", &diff.File{Path: "api.go", Kind: diff.ChangeDeleted}, false, true},
-		{"renamed source", &diff.File{Path: "api.txt", OldPath: "api.go", Kind: diff.ChangeRenamed}, false, true},
-		{"module", &diff.File{Path: "go.mod"}, false, true},
-		{"workspace", &diff.File{Path: "go.work"}, false, true},
+		{"documentation not re-read", &diff.File{Path: "README.md"}, true, false, false},
+		// A Go source the run did not re-read is read for this check anyway, so it is
+		// judged and not set aside as not applicable.
+		{"source not re-read", &diff.File{Path: "api.go"}, false, false, true},
+		// One the run cannot read is what this test is named for: the check is not set
+		// aside as not applicable, and nothing is examined.
+		{"source not re-read and unreadable", &diff.File{Path: "missing.go"}, false, false, false},
+		{"configuration", &diff.File{Path: ".nitpick.yaml"}, true, true, false},
+		{"missing source", &diff.File{Path: "missing.go"}, false, true, false},
+		{"deleted source", &diff.File{Path: "api.go", Kind: diff.ChangeDeleted}, false, true, false},
+		{"renamed source", &diff.File{Path: "api.txt", OldPath: "api.go", Kind: diff.ChangeRenamed}, false, true, false},
+		{"module", &diff.File{Path: "go.mod"}, false, true, false},
+		{"workspace", &diff.File{Path: "go.work"}, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := &review.Report{Head: "HEAD", Plan: &bundle.Plan{}}
@@ -468,7 +474,7 @@ func TestReviewBoundaryApplicabilityKeepsMissingGoInputsIncomplete(t *testing.T)
 				if check.ID != "design-boundaries" {
 					continue
 				}
-				if (check.State == practices.NotApplicable) != tc.inapplicable || len(check.Examined) != 0 {
+				if (check.State == practices.NotApplicable) != tc.inapplicable || (len(check.Examined) != 0) != tc.examined {
 					t.Fatalf("incorrect boundary applicability: %+v", check)
 				}
 				return
@@ -841,5 +847,52 @@ func TestSlopFindingsRetainOnlyAssessedSupportingSourceEvidence(t *testing.T) {
 				t.Fatalf("problems=%v, valid=%v", problems, scenario.valid)
 			}
 		})
+	}
+}
+
+// Tasks that review.max_design_tasks left out are not planned, so a review that cut
+// them finishes its design check over the tasks it ran and says what it left. A
+// review that lost a task it chose to run is still partial.
+func TestADesignCheckThatCutTasksByRankCompletesAndSaysSo(t *testing.T) {
+	source := practices.Target{Kind: practices.FileTarget, ID: "kept.go"}
+	kept := practices.DesignTask{ID: "kept", Source: source, Sources: []practices.Target{source}, SourceDigest: strings.Repeat("a", 64), Purpose: "kept declaration"}
+	deferred := practices.DeferredTask{ID: "left", Source: practices.Target{Kind: practices.FileTarget, ID: "left.go"}, Rank: 2, Of: 2}
+	limit := "review.max_design_tasks=1: 1 of 2 design tasks were not run, lowest ranked last: left"
+	entry := bundle.Entry{File: &diff.File{Path: source.ID}, Content: "package fixture\n"}
+	build := func(assessed []string) *review.Report {
+		return &review.Report{
+			DesignExecution: &review.DesignExecution{DesignPacking: practices.DesignPacking{Design: practices.DesignPlan{
+				Tasks: []practices.DesignTask{kept}, Deferred: []practices.DeferredTask{deferred}, Limitations: []string{limit}}}},
+			Plan:                &bundle.Plan{Batches: []bundle.Batch{{DesignTask: "kept", Entries: []bundle.Entry{entry}}}},
+			AssessedDesignTasks: assessed,
+		}
+	}
+
+	check := practices.Check{ID: "design"}
+	applyPackageCoverage(&check, build([]string{"kept"}))
+	if check.State != practices.Completed || len(check.Planned) != 1 || len(check.Omitted) != 0 {
+		t.Fatalf("a review that cut by rank and ran what it kept is not complete: %+v", check)
+	}
+	if text := (practices.Report{Profile: "engineering", Checks: []practices.Check{check}}).Text(); !strings.Contains(text, "Scope limit: "+limit) {
+		t.Errorf("the summary does not say tasks were left out:\n%s", text)
+	}
+
+	// The exit follows from the report: a required check that finished over its scope
+	// leaves no problem, which is what makes the run exit 0 and not 2.
+	check.Version, check.Instrument, check.Required = "1", practices.Model, true
+	done := practices.Report{SchemaVersion: practices.SchemaVersion, Profile: "engineering", Revision: "r", PolicySource: "p", PolicyDigest: "d", Checks: []practices.Check{check}}
+	if problems := done.Problems(); len(problems) != 0 || done.ExitCode() != 0 {
+		t.Errorf("a review that cut by rank exits %d with problems %v, want 0 and none", done.ExitCode(), problems)
+	}
+
+	lost := practices.Check{ID: "design"}
+	applyPackageCoverage(&lost, build(nil))
+	if lost.State != practices.Partial {
+		t.Errorf("a kept task that did not run left the check %q, want partial", lost.State)
+	}
+	lost.Version, lost.Instrument, lost.Required = "1", practices.Model, true
+	failed := practices.Report{SchemaVersion: practices.SchemaVersion, Profile: "engineering", Revision: "r", PolicySource: "p", PolicyDigest: "d", Checks: []practices.Check{lost}}
+	if failed.ExitCode() != 2 {
+		t.Errorf("a required check that lost a kept task exits %d, want 2", failed.ExitCode())
 	}
 }

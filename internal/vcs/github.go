@@ -228,6 +228,7 @@ func (g *GitHub) PullRequest(ctx context.Context, ref Ref) (*PullRequest, error)
 		HeadRepo: pr.GetHead().GetRepo().GetFullName(),
 		BaseRepo: pr.GetBase().GetRepo().GetFullName(),
 		Draft:    pr.GetDraft(),
+		Closed:   pr.GetState() == "closed",
 	}
 	if repositoryURL := pr.GetHead().GetRepo().GetHTMLURL(); repositoryURL != "" && out.HeadSHA != "" {
 		out.SourceBaseURL = strings.TrimSuffix(repositoryURL, "/") + "/blob/" + url.PathEscape(out.HeadSHA)
@@ -302,6 +303,29 @@ func (g *GitHub) BaseRevision(ctx context.Context, ref Ref) (string, error) {
 		return name, nil
 	}
 	return "", fmt.Errorf("github: %s: %w", ref, ErrNoBaseRevision)
+}
+
+// TreePaths lists every file of a revision, as repository-relative paths. It fails when
+// the forge truncates the listing, since a partial list would read as a smaller repository.
+func (g *GitHub) TreePaths(ctx context.Context, ref Ref) ([]string, error) {
+	commit, _, err := g.client.Git.GetCommit(ctx, ref.Owner, ref.Repo, ref.Head)
+	if err != nil {
+		return nil, fmt.Errorf("read the revision: %w", err)
+	}
+	tree, _, err := g.client.Git.GetTree(ctx, ref.Owner, ref.Repo, commit.GetTree().GetSHA(), true)
+	if err != nil {
+		return nil, fmt.Errorf("list the revision: %w", err)
+	}
+	if tree.GetTruncated() {
+		return nil, errors.New("the forge truncated the file listing")
+	}
+	out := make([]string, 0, len(tree.Entries))
+	for _, e := range tree.Entries {
+		if e.GetType() == "blob" {
+			out = append(out, e.GetPath())
+		}
+	}
+	return out, nil
 }
 
 // FileContent fetches a file at the pull request's head.
@@ -468,6 +492,51 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	if truncated > 0 {
 		body += fmt.Sprintf("\n\n_%d further finding(s) were omitted to keep this review readable._", truncated)
 	}
+	// After the bound, and only whole: a cut index would end inside its
+	// <details> block and swallow the markers that follow. A summary already at
+	// its limit goes without the index, which is a convenience and not a record.
+	limit := maxSummaryBytes - reservedMarkerBytes
+	room := limit - len(body)
+	// The off-diff findings are budgeted as a part of their own. The inline index is kept only
+	// when their one-line count fits beside it, so a summary too full for the list still says how
+	// many findings are outside the diff; the full list is added only when it fits after that.
+	// The grouped builder already leaves leftOutNoteBytes free, more than the count line needs.
+	offFull, offCount := offDiffIndex(review.OffDiff), offDiffCount(review.OffDiff)
+	var index string
+	if review.GroupIndex {
+		index = g.findingIndexBySeverity(ref, comments, room)
+	} else {
+		index = g.findingIndex(ref, comments)
+	}
+	// Labelled before it is measured: the new heading is longer, and a count line that fitted
+	// beside the unlabelled index would not fit beside this one.
+	if index != "" && offCount != "" {
+		index = labelInline(index)
+	}
+	if len(index)+len(offCount) > room {
+		index = ""
+	}
+	switch remaining := room - len(index); {
+	case offFull != "" && len(offFull) <= remaining:
+		index += offFull
+	case offCount != "" && len(offCount) <= remaining:
+		index += offCount
+	}
+	if !review.OmitIndex && index != "" {
+		// Above the footer, which the summary ends with: the list is part of the
+		// review, and the footer is its signature.
+		if i := strings.LastIndex(body, SummaryFooter); i >= 0 {
+			body = body[:i] + strings.TrimLeft(index, "\n") + "\n\n" + body[i:]
+		} else {
+			body += index
+		}
+	}
+	// Last of the summary's own parts, so a sticky comment carries the index and
+	// the omitted-findings note and the review keeps only the pointer. The
+	// comment is written before the review is sent, because the review body
+	// links to it; a review that then fails leaves the comment edited, which
+	// costs nothing, since the next round edits it again.
+	body = g.moveSummaryToSticky(ctx, ref, review, body, len(comments))
 	// A review with no summary still carries markers, and a review without the
 	// bot marker is invisible to PriorReview: its head, its round and its spend
 	// would never be read back. So the markers get a body to ride on.
@@ -696,6 +765,7 @@ func (g *GitHub) PriorReview(ctx context.Context, ref Ref) (*PriorReview, error)
 				ID:          c.GetID(),
 				Path:        c.GetPath(),
 				Line:        c.GetLine(),
+				StartLine:   c.GetStartLine(),
 				Fingerprint: fp,
 				Class:       class,
 				Severity:    parseSeverity(body),
@@ -802,9 +872,9 @@ func (g *GitHub) ChangedSince(ctx context.Context, ref Ref, since string) ([]str
 // a body for COMMENT and REQUEST_CHANGES reviews.
 func defaultReviewBody(comments int, marker string) string {
 	if comments == 0 {
-		return "open-nitpick found nothing to comment on.\n" + marker
+		return "nitpick found nothing to comment on.\n" + marker
 	}
-	return fmt.Sprintf("open-nitpick left %d inline comment(s).\n%s", comments, marker)
+	return fmt.Sprintf("nitpick left %d inline comment(s).\n%s", comments, marker)
 }
 
 // maxSummaryBytes keeps the fallback body inside GitHub's limit.
@@ -817,6 +887,11 @@ const maxSummaryBytes = 60000
 // reservedMarkerBytes is the room kept under maxSummaryBytes for the bot,
 // head, completion and spend markers a body gets after it is bounded.
 const reservedMarkerBytes = 1000
+
+// SummaryBudget is the most a review summary may be before the forge cuts it from the end. A
+// renderer that wants a part of the body to survive has to fit it under this, since what is
+// cut is whatever was written last.
+const SummaryBudget = maxSummaryBytes - reservedMarkerBytes
 
 // postDraftsAlone posts each draft as its own review comment and returns how
 // many the forge accepted.
@@ -858,7 +933,7 @@ func summaryFallbackFor(body string, cause error) string {
 // degradation does not look like a clean review.
 func summaryFallback(body string, cause error) string {
 	if strings.TrimSpace(body) == "" {
-		body = "open-nitpick could not attach inline comments to this pull request."
+		body = "nitpick could not attach inline comments to this pull request."
 	}
 
 	note := fmt.Sprintf("\n\n_Inline comments could not be posted (%v)._", truncateBytes(cause.Error(), 500))
@@ -1226,6 +1301,36 @@ func (g *GitHub) CountAnswers(ctx context.Context, ref Ref) (int, error) {
 			return n, nil
 		}
 		rOpts.Page = resp.NextPage
+	}
+}
+
+// OwnComments returns the bodies of the conversation comments this reviewer posted on a pull
+// request that contain text. A comment counts only when it is authenticated as the reviewer
+// and carries its marker, so nobody else can write a record that is read back as ours.
+func (g *GitHub) OwnComments(ctx context.Context, ref Ref, text string) ([]string, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
+	actor, err := g.postingActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	opts := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		comments, resp, err := g.client.Issues.ListComments(ctx, ref.Owner, ref.Repo, ref.Number, opts)
+		if err != nil {
+			return nil, fmt.Errorf("github: list comments on %s: %w", ref, err)
+		}
+		for _, c := range comments {
+			if c.GetUser().GetID() == actor && strings.Contains(c.GetBody(), g.Bot) && strings.Contains(c.GetBody(), text) {
+				out = append(out, c.GetBody())
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return out, nil
+		}
+		opts.Page = resp.NextPage
 	}
 }
 

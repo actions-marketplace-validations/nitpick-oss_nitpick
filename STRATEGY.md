@@ -5,7 +5,7 @@
 
 ## Problem
 
-open-nitpick reviews pull requests on the contributor's host with a model of
+nitpick reviews pull requests on the contributor's host with a model of
 its choice. Its measured obstacle is precision at unchanged recall, and its
 fix proposals are generated but unverified. Its cost accounting exists in
 pieces; the gaps are completeness and retained evidence, not a missing meter.
@@ -58,6 +58,11 @@ silently applies.
 - **G5**: GitLab, only after verified demand and a test instance.
 - **G7**: optional PR-body summary, low priority, needs a safe update API.
 - **D8**: proposed deep-review evaluation, not registered and not approved.
+- **O1**: export a review run's own trace to OpenTelemetry or Langfuse. Operator-only,
+  off by default; no dashboards and no ingest of other agents' traces.
+- **O2**: an LLM gateway in nitpick-server. Administrators register providers in the hub,
+  the local CLI sends its model requests through the server, and the server enforces spend
+  caps over configurable windows that can be raised. Operator-only, off until configured.
 
 ## Non-goals
 

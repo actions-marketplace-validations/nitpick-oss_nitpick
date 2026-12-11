@@ -73,7 +73,7 @@ type mcpTools struct {
 // newMCPServer builds the server with its tools registered.
 func newMCPServer(root string, log *slog.Logger) *mcp.Server {
 	t := &mcpTools{root: root, log: log}
-	server := mcp.NewServer(&mcp.Implementation{Name: "open-nitpick", Version: version}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "nitpick", Version: version}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "review",
 		Description: "Review a change in a local repository with the configured model: the uncommitted working tree by default, or base..head. " +
@@ -112,22 +112,25 @@ func newMCPServer(root string, log *slog.Logger) *mcp.Server {
 	}, t.securityScan)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "explain_config",
-		Description: "The resolved open-nitpick configuration for a repository: config source, models per role, validation, gating, budget, analyzers, persona, and the instructions that apply to a given path.",
+		Description: "The resolved nitpick configuration for a repository: config source, models per role, validation, gating, budget, analyzers, persona, and the instructions that apply to a given path.",
 	}, t.explainConfig)
 	return server
 }
 
 // Finding is one finding as the tools return it.
 type Finding struct {
-	Path       string `json:"path"`
-	Line       int    `json:"line"`
-	Severity   string `json:"severity" jsonschema:"nit, info, warning, error or critical"`
-	Class      string `json:"class" jsonschema:"security, correctness, concurrency, resource, data-loss, contract, tests, maintainability, style or slop"`
-	Category   string `json:"category,omitempty"`
-	Title      string `json:"title"`
-	Rationale  string `json:"rationale"`
-	Suggestion string `json:"suggestion,omitempty" jsonschema:"replacement code for the anchored lines, when the model gave one"`
-	Source     string `json:"source,omitempty" jsonschema:"the analyzer rule that reported it, when an analyzer did"`
+	Path        string `json:"path"`
+	Line        int    `json:"line"`
+	Severity    string `json:"severity" jsonschema:"nit, info, warning, error or critical"`
+	Class       string `json:"class" jsonschema:"security, correctness, concurrency, resource, data-loss, contract, tests, maintainability, style or slop"`
+	Category    string `json:"category,omitempty"`
+	Title       string `json:"title"`
+	Rationale   string `json:"rationale"`
+	Suggestion  string `json:"suggestion,omitempty" jsonschema:"replacement code for the anchored lines, when the model gave one"`
+	Source      string `json:"source,omitempty" jsonschema:"the analyzer rule that reported it, when an analyzer did"`
+	Unresolved  string `json:"unresolved,omitempty" jsonschema:"why a check could not decide about this finding or did not run"`
+	Unchecked   bool   `json:"unchecked,omitempty" jsonschema:"no expert checked this finding, because its evidence did not fit the expert's prompt"`
+	PartialView string `json:"partial_view,omitempty" jsonschema:"an expert confirmed this finding on part of the evidence, because all of it did not fit the expert's prompt"`
 }
 
 // Analyzer is one line of the analyzer roster.
@@ -420,6 +423,7 @@ func reviewOut(report *review.Report, failOn config.Severity) ReviewOut {
 		out.Findings = append(out.Findings, Finding{
 			Path: f.Path, Line: f.Line, Severity: f.Severity, Class: f.Class, Category: f.Category,
 			Title: f.Title, Rationale: f.Rationale, Suggestion: f.Suggestion, Source: analyzerSource(f),
+			Unresolved: f.Unresolved, Unchecked: f.Unchecked(), PartialView: f.PartialView,
 		})
 	}
 	out.Counts = countsOf(out.Findings)

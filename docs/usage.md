@@ -97,9 +97,37 @@ lower-ranked findings withheld from the top ten. It never supplies an
 incremental baseline, closes earlier threads, or approves a pull request;
 use `nitpick review` for a complete review.
 
-## Choosing between review and deep-review
+## Choosing between fast-review, review and deep-review
 
-`nitpick review` is the default, and it is what the GitHub Action runs. It reads
+| | `fast-review` | `review` | `deep-review` |
+|---|---|---|---|
+| Use it for | A quick first look while you work | Every push and pull request | A change where a missed defect is expensive |
+| What it reads | Each changed-file diff, up to four per request | The whole pull request in one request of up to 60 files or 120,000 tokens, with related context | The whole pull request, plus two agents that read the repository over up to ten turns |
+| Checks a finding before posting it | A second model call re-checks it against the diff alone | A critique grades it against the code it cites | The same critique, after agents looked up the callers |
+| Findings posted | The top ten by severity | All that pass the checks | All that pass the checks |
+| F1 against `review` | Not measured | Baseline, 0.43 | +26% (0.54) |
+| Precision against `review` | Not measured | Baseline, 0.46 | +24% (0.57) |
+| Recall against `review` | Not measured | Baseline, 0.40 | +28% (0.51) |
+| Cost a review against `review` | Not measured | Baseline, 2.4 cents | About +150% (6.2 cents) |
+| Time a review against `review` | Not measured | Baseline, 194 s | About +60% (314 s) |
+
+`review` is the default, and it is what the GitHub Action runs. `fast-review` skips related
+context, linters, validation and triage, and it never approves a pull request or closes
+an earlier thread, so do not use it to decide whether to merge.
+`deep-review` is opt in: run `nitpick deep-review`, or set `command: deep-review` on the
+Action. A reasonable split is `review` on every push and `deep-review` on changes where a
+missed defect is expensive.
+
+The percentages come from the table below, rounded to the figures shown there. Nobody
+has run `fast-review` through the benchmark, so no quality or cost figure for it is
+published here. What is known is what it leaves out: the critique against the cited code, triage, the
+related context, linters and validation, and it uses a 4096-token answer cap and disabled reasoning. Expect it to
+be the fastest and the cheapest of the three and to miss more. That expectation is a
+reading of what it skips and has no number behind it.
+
+### How review and deep-review were measured
+
+`nitpick review` reads
 each pull request whole, in one request of up to 60 files or 120,000 tokens, and
 a critique then grades each finding against the code it cites. `nitpick
 deep-review` adds two agents that read the repository over several turns before
@@ -338,7 +366,7 @@ answer:
 
 ```
 /plugin marketplace add nitpick-oss/nitpick
-/plugin install nitpick@open-nitpick
+/plugin install nitpick@nitpick
 ```
 
 Or, without the skills, register the server with the client you use:
@@ -495,6 +523,18 @@ source links when the forge supplies them. Cancellation preserves completed task
 evidence and marks unfinished stages. These are coverage records, not a claim
 that every architectural defect was ruled out.
 
+`review.max_design_tasks` caps how many design tasks a review runs. It is 24 by
+default, and zero turns it off. When a change has more tasks, the review ranks them
+and runs the highest ranked. The order is the lines the change adds or removes inside
+the task's own declaration, then the caller obligations the task carries, then fewer
+source files, then the task ID. A task is kept or left out whole. The tasks left out
+are not planned, so the design check finishes over the tasks that ran and the run does
+not fail for them. The summary lists the first 20 under "Files not reviewed" with their
+rank and counts the rest, and the report lists every one in the design plan's `deferred`
+field. A task that was kept and did
+not complete still leaves the check partial. The cap counts design tasks only, not
+slop-only assessments.
+
 The initial policy requires completion of conventions, linters, commits, slop
 tells, slop assessment and design assessment. Commit and analyzer violations
 block by default. Model findings and prose tells begin advisory. Accepted policy
@@ -517,7 +557,10 @@ Go import boundaries inspect direct imports in every selected Go source, includi
 files behind build constraints. They use full module import paths and `path.Match`
 patterns: `*` does not cross `/`, and an exact package does not imply its subpackages.
 Exclude scratch sources through accepted ignore policy when they are outside the
-intended boundary. Configured
+intended boundary. On an incremental review the check reads the Go files of the whole
+change, and not only the ones the run re-reads, so a push of documentation to a change
+that holds Go is still judged against the boundaries. It parses imports and sends nothing
+to a model. A Go file it cannot read leaves the check partial. Configured
 boundaries require a completed check. Missing or malformed module metadata is
 reported rather than treated as an empty import graph. The inventory distinguishes
 available local packages, unresolved local imports and external dependencies.
@@ -542,7 +585,7 @@ classify authorship.
 
 ### This repository's engineering policy
 
-Open-nitpick requires its convention, analyzer, commit, and deterministic slop
+Nitpick requires its convention, analyzer, commit, and deterministic slop
 checks to complete. Its six established Go conventions remain required even
 if later violations would lower them below the inference threshold. Direct
 imports of `os/exec` and `net/http` are forbidden in the commit validator and
@@ -561,8 +604,8 @@ advisory while their existing findings are assessed.
 
 ### Resume or restart a pull request review
 
-Comment `@open-nitpick review` to retry unfinished work and reuse successful
+Comment `@nitpick-review review` (or `/nitpick review`) to retry unfinished work and reuse successful
 model requests whose inputs still match. With no previous review, it starts a
-new one. Comment `@open-nitpick restart-review` to start fresh, or use
+new one. Comment `@nitpick-review restart-review` to start fresh, or use
 `nitpick review -owner OWNER -repo-name REPO -pr NUMBER -full` from the CLI.
 See [incremental review](ci.md#incremental-review) for reuse and approval rules.

@@ -222,7 +222,7 @@ func TestHostileValidationSwitchIsNotHonored(t *testing.T) {
 	}
 
 	for i, p := range model.prompts() {
-		if strings.Contains(p, untrustedClaimFence) {
+		if isValidationPrompt(p) {
 			t.Errorf("prompt %d is a validation call the change switched on:\n%s", i, p)
 		}
 	}
@@ -365,7 +365,7 @@ func TestPolicyResolutionFailureFailsTheRun(t *testing.T) {
 			len(provider.published.Comments))
 	}
 	for _, want := range []string{"not reviewed", "base revision unreachable"} {
-		if !strings.Contains(provider.published.Summary, want) {
+		if !strings.Contains(unescaped(provider.published.Summary), want) {
 			t.Errorf("published summary never says %q:\n%s", want, provider.published.Summary)
 		}
 	}
@@ -780,7 +780,7 @@ func TestTheAdoptionPullRequestIsToldWhyNothingRan(t *testing.T) {
 	}
 	// The maintainer needs the way out, not just the diagnosis.
 	for _, want := range []string{"not reviewed", config.EnvProvider, "-config"} {
-		if !strings.Contains(provider.published.Summary, want) {
+		if !strings.Contains(unescaped(provider.published.Summary), want) {
 			t.Errorf("published summary never says %q:\n%s", want, provider.published.Summary)
 		}
 	}
@@ -860,4 +860,11 @@ func TestOperatorScopeDoesNotClaimAConfigurationEdit(t *testing.T) {
 	if err != nil || policy.Config != scoped || policy.Replaced || policy.Modified != "" || original.Review.Slop {
 		t.Fatalf("operator scope was lost or mislabeled as a config edit: %+v %v", policy, err)
 	}
+}
+
+// isValidationPrompt reports whether p is an expert validation request. The
+// triage prompt wraps its findings in the same claim marker, so the marker
+// alone no longer tells the two apart.
+func isValidationPrompt(p string) bool {
+	return strings.Contains(p, untrustedClaimFence) && !strings.Contains(p, "triaging findings")
 }

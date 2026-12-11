@@ -1,6 +1,6 @@
 ---
 title: CLI reference
-description: Every open-nitpick command, its flags, and what it changes.
+description: Every nitpick command, its flags, and what it changes.
 ---
 
 # CLI reference
@@ -21,11 +21,13 @@ from "could not run" (2). Use `-dry-run` with
 | You want to… | Start with |
 | --- | --- |
 | Review the change you are about to commit | [`review`](#review) |
-| Review a change where a missed defect is expensive, at 2.5 times the cost in the benchmark | [`deep-review`](#deep-review) |
-| Get a quick first pass on a pull request | [`fast-review`](#fast-review) |
+| Review a change where a missed defect is expensive: +26% F1 for about +150% cost and +60% time over `review`, in the benchmark | [`deep-review`](#deep-review) |
+| Get a quick first pass on a pull request. No benchmark figure for it exists, and it is not an approval path | [`fast-review`](#fast-review) |
 | Assess a whole repository or a focused directory | [`full-review`](#full-review) or [`repo-score`](#repo-score) |
 | Enforce conventions, commits, security, or prose in CI | [`repo-standards`](#repo-standards), [`commits`](#commits), [`security`](#security), or [`slop`](#slop) |
+| Move to a newer release, or check whether there is one | [`upgrade`](#upgrade) |
 | Configure a provider, editor integration, or a new repository | [`auth`](#auth), [`mcp`](#mcp), or [`init`](#init) |
+| Use your team's notary and insights server from this machine, or from CI | [`login`](#login) |
 | Inspect configuration or generated reference material | [`explain-config`](#explain-config) or [`config-reference`](#config-reference) |
 
 ## `learn`
@@ -34,6 +36,11 @@ Propose and individually accept repository references. A draft is inactive;
 acceptance prints one accepted entry to stdout for a normal reviewed policy change.
 Only the trusted base revision can activate it. Repository configuration cannot
 enable `review.learnings` or redirect its repository identity.
+
+An entry classified `false_positive` or `accepted_risk` cannot cover `security` or
+`data-loss` findings. A manifest that holds one is refused when a review loads it, and
+a draft is refused when it is made, so a learned entry cannot tell the reviewer to stop
+raising those classes.
 
 ### `learn draft`
 
@@ -71,6 +78,61 @@ or activate policy.
 | `-repository` | Explicit target owner/repository; must match the draft. |
 | `-local-operator` | Attribute acceptance to the authenticated OS user. Without it, current GitHub write, maintain, or admin permission is required. |
 
+### `learn list`
+
+```sh
+nitpick learn list -repository acme/service
+```
+
+Print the entries of a manifest through the loader a review uses, so a manifest that
+would fail a review fails here with the same message. It reads the file it is given,
+by default `.nitpick/learnings/manifest.json` in the checkout. A review reads only the
+manifest at the trusted base revision, so what this prints is active once the change
+that holds it is merged.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository the entries must be bound to. Required. |
+| `-manifest` | Manifest file to read. |
+
+### `learn check`
+
+```sh
+nitpick learn check -repository acme/service
+```
+
+Say whether the repository's default branch has an active ruleset that requires an approving
+review, which `learn accept` needs before it opens a pull request. It prints `ok` or `FAIL`.
+A `FAIL` exits non-zero, and so does a read that could not be made, with a different message.
+It cannot see the bypass list, so a pass still leaves confirming the app is not on it to you.
+The credential is read from `NITPICK_GITHUB_TOKEN`, `GITHUB_TOKEN` or the App's variables. A personal token can read more than the App can, so run it with the App's credential to see what `learn accept` will see.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository to check. Required. |
+
+### `learn signals`
+
+```sh
+NITPICK_BOT_LOGIN=nitpick-review[bot] nitpick learn signals -repository acme/service
+```
+
+Print what people did on this reviewer's findings across recent merged pull requests, as
+JSON: per file and class, how many threads were resolved by someone with write permission who
+is neither the pull request's author nor the reviewer, how many distinct people and pull
+requests that came from, and how many threads were followed by a change to the line. Every
+thread that did not count is counted under the rule that excluded it, and `reason` says why
+the result is what it is, so zero qualifying signals is told apart from nothing having been
+read, a rate limit and a refused credential. It reads the forge and writes nothing, and it
+prints no login and no comment text. Run it from a default-branch or scheduled job, not a
+pull request job. It needs a credential that can read pull requests and
+`NITPICK_BOT_LOGIN`, the login the reviewer posts as.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository to read. Required. |
+| `-last` | How many recently merged pull requests to read, at most 100. |
+
 ## `review`
 
 ```sh
@@ -87,10 +149,15 @@ tokens (`review.whole_pull_request`), and grades each finding with a critique
 built-in 6 files or 60,000 tokens is replaced, unless `review.whole_pull_request`
 is `false`. None of this applies under the engineering profile, chosen with
 `-profile engineering` or `practices.profile`: it keeps its own limits and no
-critique, because it packs its design tasks by those limits. `review.votes` reviews each batch several times and keeps
+critique, because it packs its design tasks by those limits. Under it the run exits 1 when a
+blocking finding stands (a linter finding on a changed line, a commit subject the policy
+refuses, a convention break), whatever `fail_on` says, and 2 when its report cannot be
+trusted. The log has one `ERROR` line for each blocking finding, or each problem, with its check,
+rule, path, line and title, and nothing when the gate passes. The values are quoted, so
+repository text such as a commit subject cannot start a line of its own. `review.votes` reviews each batch several times and keeps
 what a majority reports; it is off, because three runs cost 2.5 times as much and
 no measured difference separated them from one. See [Choosing between review and
-deep-review](../usage.md#choosing-between-review-and-deep-review).
+deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review).
 
 | Flag | Meaning |
 | --- | --- |
@@ -100,7 +167,7 @@ deep-review](../usage.md#choosing-between-review-and-deep-review).
 | `-profile` | Opt in to an engineering assessment profile. |
 | `-instruction` | One extra instruction for this invocation. |
 | `-fail-on` | Override `review.fail_on`: `nit`, `info`, `warning`, `error`, `critical`, or `none`. |
-| `-format` | `text` prints the review. `json` prints one object with `result`, `complete`, `failed_stages`, the published findings, each with `confidence` and `citation` when the reviewer gave them, and `withheld`: the findings a later stage held back, each with that stage in `withheld_by`, its `reason`, and `revised` when an expert agreed and rated it below the publication level. These are not the Action's `withheld` output, which counts findings an earlier review already posted. The review text then goes to stderr. |
+| `-format` | `text` prints the review. `json` prints one object with `result`, `complete`, `failed_stages`, the published findings, each with `confidence` and `citation` when the reviewer gave them, `unresolved` when a check could not decide about it or did not run, and `unchecked` when no expert was asked because its evidence did not fit the expert's prompt (a review can be `complete` and still hold such a finding), `partial_view` when an expert confirmed it on part of that evidence, and `withheld`: the findings a later stage held back, each with that stage in `withheld_by`, its `reason`, and `revised` when an expert agreed and rated it below the publication level. These are not the Action's `withheld` output, which counts findings an earlier review already posted. The review text then goes to stderr. |
 | `-max-rounds` | Override `review.max_rounds`. Once that many complete reviews are on the pull request, the run calls no model, lists what is unresolved and exits 3. `0` lifts the limit. |
 | `-stop-at` | Override `review.stop_at`: `nit`, `info`, `warning`, `error` or `critical`; `none` turns a configured value off for this run. When nothing at or above it remains, `result` is `settled` and the exit status is 0. |
 | `-owner`, `-repo-name`, `-pr` | GitHub repository and pull request to review. |
@@ -114,6 +181,8 @@ deep-review](../usage.md#choosing-between-review-and-deep-review).
 | `-fresh` | Clear the notary's record for these inputs and review again. The cleared record is kept as history. Needs `-notary`. |
 | `-clear-by` | Name kept in the record's history when `-fresh` clears it. Defaults to the token's name. |
 | `-require-notary` | Label a review UNOFFICIAL and do not post it unless a notary kept its record. The findings still print, and the gate still applies. |
+| `-insights` | URL of a `nitpick-server` with the [insights](../insights.md) component. After the review is published and printed, the report is posted so the server can show findings and hotspots over time. The credential is read from `NITPICK_INSIGHTS_TOKEN`. A failed post is a warning and does not change the exit status. |
+| `-insights-repo` | Repository name to report under, such as `acme/api`. Defaults to the pull request's, then `GITHUB_REPOSITORY`. A local review has neither, so give it there; without a name the post is skipped with a warning. Needs `-insights`. |
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-v` | Print verbose logs. |
 
@@ -247,15 +316,15 @@ nitpick improve -base origin/main
 ```
 
 Runs a wider, pedantic review over the working tree by default and prints its
-result; it does not publish GitHub findings. Use `@open-nitpick improve` in a
+result; it does not publish GitHub findings. Use `@nitpick-review improve` in a
 pull-request comment for the conversational version. It shares the revision,
 configuration, instruction, linter, failure, logging, and narrowing controls
 from [`review`](#review), but rejects pull-request publishing coordinates:
 passing `-pr`, `-owner`, or `-repo-name`, or running in an Actions pull-request
 job, exits with an error instead of posting. So `-dry-run` and `-skip-draft`
 have nothing to act on here; every `improve` run prints locally, and it takes
-none of the `-notary` flags, since there is no posted review for a notary to
-certify. It also accepts
+none of the `-notary` or `-insights` flags, since there is no posted review for a
+notary to certify or a server to track. It also accepts
 the following local-only controls.
 
 | Extra flag | Meaning |
@@ -312,13 +381,36 @@ only the optional model pass.
 | `-no-model` | Use deterministic scanners only. |
 | `-v` | Print verbose logs. |
 
+## `autofix`
+
+```sh
+nitpick autofix -pr 42
+```
+
+Fixes the findings a review published on a pull request, without anyone asking. It does
+nothing unless `review.autofix.enabled` is set in the base configuration. It applies the
+exact replacement a finding carries, asks the `models.fix` model for the rest when
+`review.autofix.use_model` is set, runs the configured checks, and opens a draft pull
+request only if the change passes them. A pass that fixes nothing prints why and exits 0.
+See [Fixing findings automatically](../ci.md#fixing-findings-automatically).
+
+| Flag | Meaning |
+| --- | --- |
+| `-config` | Configuration file. |
+| `-dry-run` | Work out the fix and say what would be proposed, and write nothing. |
+| `-event` | Event payload; the default comes from GitHub Actions. A `pull_request` event, or a `workflow_run` event for one pull request, names the pull request. |
+| `-owner`, `-repo`, `-repo-name` | GitHub and checkout coordinates. |
+| `-pr` | The pull request. The default is the one the event names. |
+| `-log-format` | Log format: `text` (default) or `json`. |
+| `-v` | Print verbose logs. |
+
 ## `respond`
 
 ```sh
 nitpick respond -event "$GITHUB_EVENT_PATH" -event-name issue_comment
 ```
 
-Handles a GitHub Actions comment event. `@open-nitpick review` resumes a review;
+Handles a GitHub Actions comment event. `@nitpick-review review` resumes a review;
 `restart-review` starts a fresh one; `resolve` resolves the thread; any other
 mention is answered in that thread. It needs GitHub event data and credentials,
 and is intended for `issue_comment` and `pull_request_review_comment` workflows.
@@ -424,6 +516,131 @@ Removes the credential for the positional provider.
 
 Lists providers with a stored credential.
 
+## `login`
+
+```sh
+nitpick login -url https://np.example.com
+nitpick login status
+nitpick login workflow
+nitpick logout
+```
+
+Signs this machine in to a nitpick server. The command prints a code and an
+address, opens the address in a browser if it can, and waits. Someone who is
+already signed in to the server opens the page, checks that the code matches,
+and approves it. The server then gives this machine tokens of its own for the
+notary and for insights, and the command keeps them in the system keystore (or,
+where there is none, in a file only you can read) and writes `server.url` to
+your user-level configuration. From then on `review`, `fast-review` and
+`deep-review` replay and record on that notary and report to that insights
+server with no flags.
+
+The tokens are made for one person on one machine. They have the insights
+`write` role, the notary `provisional` role, which cannot clear a record or
+replace a finished one, and, when the server's gateway is on, the gateway `use`
+role. With a gateway token, `login` also sets `server.gateway: true` in your
+configuration, unless you already wrote that key either way. Model requests then
+go through the server, which holds the provider keys and counts what each call
+costs against its spend caps. A model that names its own `api_key_env`,
+`api_key_keyring`, `credential_command` or `base_url`, and a model of a local provider (`ollama`,
+`llamacpp`), is yours and keeps using it. They appear on the server's Tokens page under the
+approver's name and are revoked there. They last 90 days unless the server sets
+`device.token_days`. The server must list `device` in `components`.
+
+A flag always wins over the stored sign-in. A `-notary` address, a
+`-notary-oidc-audience`, or a token in `NITPICK_NOTARY_TOKEN` (and the same for
+insights) means you chose how to reach that component, so the stored token is
+not used for it and is never sent to an address you did not sign in to.
+
+The server address must be https, except for a loopback address such as
+`http://127.0.0.1:8484`, because every request carries a token.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to sign in to, such as `https://np.example.com` |
+| `-name` | the name shown to whoever approves (default `nitpick login`) |
+| `-no-browser` | print the address and do not try to open it |
+| `-no-config` | keep the credential but do not write `server.url` to the user-level configuration |
+
+### `login status`
+
+Says which server you are signed in to, who approved it, which tokens are held
+and when they expire. It never prints a token. With no `-url` it reports on the
+server in your configuration.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to report on (default: the one in your configuration) |
+
+### `login workflow`
+
+Writes `.github/workflows/nitpick.yml` that runs the Action against the same
+server, with the `notary-*` and `insights-*` inputs set, and lists the
+repository secrets to create. It never changes a workflow that already exists:
+it prints the lines to add to your nitpick step instead, unless you pass
+`-force`. The tokens `login` gave this machine are yours alone and are not for a
+repository secret: make CI tokens on the server's Tokens page, or use
+`-oidc-audience` to authenticate with the job's own identity.
+
+| flag | meaning |
+| --- | --- |
+| `-repo` | the repository to write in (default `.`) |
+| `-url` | the server the workflow uses (default: the one in your configuration) |
+| `-oidc-audience` | authenticate the notary with the job's identity token for this audience, not a stored token |
+| `-force` | replace an existing `nitpick.yml` |
+| `-stdout` | print the workflow and write nothing |
+
+## `gateway`
+
+```sh
+nitpick gateway status
+nitpick gateway request -window day -amount 25 -note "release week"
+```
+
+Works with the model gateway of the server you signed in to with `login`. The
+gateway sends your model requests through the server, which holds the provider
+keys and stops a request that would pass a spend cap. Both commands use the
+gateway token `login` kept, and neither prints it.
+
+### `gateway status`
+
+Shows what you have spent against each cap that applies to you, how much is left,
+when each window resets, and which models you may call. A cap that an
+administrator raised for a while shows the raise. With no cap set it says so.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to ask (default: the one in your configuration) |
+
+### `gateway request`
+
+Asks an administrator for more room in one of your budgets. It does not raise
+anything: an administrator approves or denies the request, and may grant a
+different amount for a shorter time. You may have five requests waiting.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to ask (default: the one in your configuration) |
+| `-window` | which budget you need more room in: `hour`, `day`, `week` or `month` |
+| `-amount` | how many dollars more you are asking for |
+| `-note` | why, for the administrator who answers |
+
+## `logout`
+
+```sh
+nitpick logout
+nitpick logout -url https://np.example.com -keep-config
+```
+
+Forgets the stored sign-in for a server, and removes `server.url`, and `server.gateway`
+with it, if it names that server. The tokens themselves keep working until someone revokes them on
+the server's Tokens page.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to sign out of (default: the one in your configuration) |
+| `-keep-config` | leave `server.url` and `server.gateway` in the user-level configuration |
+
 ## `init`
 
 ```sh
@@ -488,6 +705,54 @@ nitpick config-reference -o docs/configuration-reference.md
 Generates configuration reference Markdown. `-o` is the output file and `-src`
 chooses the configuration source used to build it. `make docs` writes
 `docs/configuration-reference.md`; use that path for a checked-in regeneration.
+
+## `upgrade`
+
+```sh
+nitpick upgrade
+nitpick upgrade -check
+nitpick upgrade -version v2.9.0
+```
+
+Replaces the running binary with a release. It looks up the latest release,
+compares it with the version this binary reports, and does nothing when it is
+already current. Run it when you want it: nothing checks for updates in the
+background.
+
+| Flag | Meaning |
+| --- | --- |
+| `-check` | Report whether a newer release exists and install nothing. It writes nothing to disk. It cannot be combined with `-version`. |
+| `-version` | Install this release, such as `v2.10.0`, instead of the latest. It may be older, which is how to go back. |
+
+A release is installed only when three things agree: the download's SHA-256 is
+the one in the release's `checksums.txt`, its Sigstore bundle verifies against
+Sigstore's public trusted root, and the bundle was signed by this repository's
+release workflow for a version tag. Nothing is written next to the binary until
+all three pass, so a refused upgrade leaves it exactly as it was and exits
+non-zero. The trusted root is fetched over TUF when an install reaches the
+signature check, so an install needs network access to Sigstore as well as
+GitHub.
+
+The signature is the trust anchor, and `checksums.txt` is not. The binary and its
+`checksums.txt` come from the same GitHub release, so anyone who could replace one
+could replace the other, and the two would still agree. The Sigstore bundle is the
+check that one origin cannot forge: it proves the binary was built by this
+repository's release workflow. The checksum catches a damaged download, not a
+substituted one.
+
+The new binary is written beside the old one and renamed over it. On Windows a
+running `nitpick.exe` cannot be replaced, so it is renamed to `nitpick.exe.old`
+and removed the next time nitpick starts.
+
+When the directory is not writable, `upgrade` stops before downloading and names
+the directory. It never asks for elevated rights: use the package manager that
+installed nitpick, or `go install` again if that is how you installed it.
+
+A development build (version `dev`) has nothing to compare, so it is replaced
+only when you name a release with `-version`. Releases are read over HTTPS; a
+mirror can be set with `NITPICK_RELEASE_BASE` and `NITPICK_LATEST_BASE`, and a
+plain `http://` address is accepted only for this machine. A mirror is trusted
+with the files and nothing else, since the signature must still verify.
 
 ## `version`
 

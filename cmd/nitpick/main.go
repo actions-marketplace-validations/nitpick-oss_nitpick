@@ -37,6 +37,7 @@ func run() int {
 	// The version the linker set, where a message about what this build knows
 	// can reach it. internal/config cannot see a package main variable.
 	config.Version = version
+	removeStaleUpgrade()
 
 	if len(os.Args) < 2 {
 		usage()
@@ -47,6 +48,9 @@ func run() int {
 	// leaving them to run to completion.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Deferred after stop, so it runs first on the way out of run and the
+	// spans of an interrupted review still leave.
+	defer flushTraces()
 
 	var err error
 	switch cmd := os.Args[1]; cmd {
@@ -74,10 +78,20 @@ func run() int {
 		err = runSecurity(ctx, os.Args[2:])
 	case "respond":
 		err = runRespond(ctx, os.Args[2:])
+	case "autofix":
+		err = runAutofix(ctx, os.Args[2:])
 	case "mcp":
 		err = runMCP(ctx, os.Args[2:])
 	case "auth":
 		err = runAuth(os.Args[2:], os.Stdin, os.Stdout)
+	case "login":
+		err = runLogin(ctx, os.Args[2:])
+	case "logout":
+		err = runLogout(os.Args[2:])
+	case "gateway":
+		err = runGateway(ctx, os.Args[2:])
+	case "upgrade":
+		err = runUpgrade(ctx, os.Args[2:], os.Stdout)
 	case "setup":
 		err = runSetup(os.Args[2:], os.Stdin, os.Stdout)
 	case "init":
@@ -163,21 +177,28 @@ Usage:
   nitpick repo-standards [flags]   Measure repository conventions and enforce them with linters
   nitpick commits [flags]          Validate commit subjects against accepted policy
   nitpick improve [flags]          The wider pass: the classes a normal review filters out
+  nitpick autofix [flags]        fix published findings without being asked, when review.autofix is on
   nitpick slop [flags] [path...]   AI slop only: the tells without a model, the model's slop rules, a score, and fixes
   nitpick security [flags] [path...]
                                    Security scan: required scanners (osv, gitleaks, …), optional model, roster proves completeness
-  nitpick respond [flags]          Answer an @open-nitpick comment on a pull request (review again, resolve, or a question)
+  nitpick respond [flags]          Answer an @nitpick-review comment on a pull request (review again, resolve, or a question)
   nitpick mcp [flags]              Serve the review tools to an agent session over the Model Context Protocol (stdio)
   nitpick mcp install <client>     Register that server with an agent client (claude-code, cursor, opencode, codex, ...)
   nitpick setup [flags]            Register the MCP server with every agent client found here (claude-code, codex, opencode, ...)
   nitpick init [flags]             Write a .nitpick.yaml for this repository
   nitpick auth set <provider>      Store a provider credential in the OS keystore
+  nitpick login -url <server>      Sign this machine in to a nitpick server, then review uses its notary and insights
+  nitpick login workflow [flags]   Write a GitHub workflow that uses the same server
+  nitpick gateway status           Show your spend against the server's caps and the models you may call
+  nitpick gateway request          Ask an administrator for more room in a budget
+  nitpick logout [flags]           Forget the sign-in
   nitpick explain-config [flags]   Show the resolved configuration and prompts
   nitpick providers                List available model providers
   nitpick learn draft|accept [flags]
                                    Propose and individually accept repository references; activation requires trusted-base policy
   nitpick linters                  List the deterministic analyzers and how each is configured
   nitpick config-reference         Print every configuration key, its type and its default
+  nitpick upgrade [flags]          Replace this binary with the latest release, verified against its checksum and signature
   nitpick version                  Print the version
 
 Run "nitpick <command> -h" for a command's flags.

@@ -72,7 +72,7 @@ can apply: the suggestion says what to type, not where else the finding reaches.
 
 ## The wider pass
 
-`@open-nitpick improve` reviews the change again for naming, documentation,
+`@nitpick-review improve` reviews the change again for naming, documentation,
 structure, idiom and slop: the classes an ordinary review does not ask for.
 On an inline thread it covers that file; on the conversation, the whole change.
 
@@ -111,7 +111,7 @@ instead, which is a different command under the same name.
 
 ## Applying a finding
 
-`@open-nitpick fix` on a review thread applies that finding; `@open-nitpick fix
+`@nitpick-review fix` or `/nitpick fix` on a review thread applies that finding; `/nitpick fix
 all` applies every published finding it can. The result is a draft pull request
 against the branch under review, never a write to that branch.
 
@@ -333,7 +333,7 @@ linters:
 
   # Analyzer configuration. Every one of these must resolve OUTSIDE the
   # repository under review; a path inside it is refused. Empty is the default.
-  golangci_config: ""              # empty: golangci-lint runs under open-nitpick's own config
+  golangci_config: ""              # empty: golangci-lint runs under nitpick's own config
   ruff_config: ""                  # empty: ruff runs with --isolated
   eslint_config: ""                # empty: eslint does not run
   semgrep_config: ""               # empty: semgrep does not run
@@ -653,7 +653,7 @@ removes it. The measurements are in
 
 A comment event runs in the **base** repository, holding the base repository's
 secrets, whoever wrote the comment. On a public repository that means every
-account on the forge is one `@open-nitpick` away from your model credit, and a cap
+account on the forge is one `@nitpick-review` away from your model credit, and a cap
 on the size of each answer does not bound a total whose multiplier is the
 number of strangers.
 
@@ -683,8 +683,9 @@ automation inside the set in a loop. The count comes from the answers already
 posted on the pull request, so it survives a re-run and needs nothing
 persisted. Answers carry their own marker, so published findings and the
 summary do not count against it: a review that posted five findings would
-otherwise exhaust a cap of five and refuse the first question anybody asked. Where the count cannot be read, the run says the cap is not being
-enforced rather than answering as though it were.
+otherwise exhaust a cap of five and refuse the first question anybody asked. Where the count cannot be read, a comment that calls a model
+(a question, a review, a fix, an improve, a learn, a reply) is not answered and the log says why, because a cap that bounds spend cannot be assumed unspent. A resolve or an accept
+calls no model and carries on.
 
 ### The workflow should gate too
 
@@ -707,6 +708,14 @@ present in a run whose code the contributor controls.
 ```yaml
 review:
   summary_style: receipt   # receipt | prose
+  thread: review           # review | sticky
+  finding_index: true      # list the inline findings in the summary
+  finding_index_grouped: false  # one collapsed row per severity, with counts
+  finding_index_off_diff: false  # also list findings that are not on a changed line
+  fence_diff: false        # fence and defang the diff in the main review request
+  fix_prompt_all: false    # one prompt covering every finding, in one collapsed block
+  images: false            # severity badges as images
+  images_url: ""           # where the images are served from
 ```
 
 **`receipt`**, the default, is counted from the run. It states how many changed
@@ -742,6 +751,80 @@ style is set.
 
 [`nitpick deep-review`](reference/cli.md#deep-review) prints the receipt under
 either style. It has no triage pass, and triage is what writes the prose.
+
+### Where the summary lives: `review.thread`
+
+**`review`**, the default, posts the summary as the body of the review that
+carries the inline comments. One review is one notification and resolves as a
+unit.
+
+**`sticky`** keeps the summary in one pull request comment that each round
+edits in place, and leaves the review body as a link to it plus the markers a
+later run reads back. The inline comments are still one review. Choose it when a
+long-lived pull request collects many rounds and you want the current status at
+one address.
+
+The comment is found by the bot's own account and a marker, not the marker
+alone, so a comment someone else pastes the marker into is never edited. If the
+comment cannot be written, the summary goes in the review body as under
+`review`: the setting costs a reader the convenience, never the summary.
+
+### Severity badges: `review.images`
+
+Off by default. On, each inline comment opens with its severity as an image in
+place of the emoji, with the severity's name as the alt text so a client that
+blocks images, or a screen reader, still gets the word. Findings quoted inside
+the summary stay text.
+
+The images are the set under `website/assets/review/v1`, served from this
+project's Pages site. They are drawn once, validated against a closed list of
+SVG elements and attributes, and never overwritten: a changed drawing goes in a
+new version directory, so a comment posted today keeps showing what it showed.
+Leave the option off on a GitHub Enterprise server that cannot reach the public
+internet, or copy the directory to a host you control and point
+`review.images_url` at it (`https://` only).
+
+Under either setting, and unless `review.finding_index` is `false`, the summary
+carries a table of the inline findings that were posted: severity, the finding
+linked to its line in the diff, and its location. Up to 12 rows are shown open;
+more collapse. The summary's heading, receipt line, table and footer are
+centered. The table names only comments that were posted, so findings cut by the
+per-review cap are not in it, and it is left out when the summary already fills
+GitHub's size limit.
+
+With `review.finding_index_grouped: true` the table is replaced by one collapsed row
+per severity, most severe first, each with the count of its findings and a numbered
+list of the findings linked to their lines. The counts are of every finding. When
+the list does not fit in what the summary has room for, findings are left out of it
+from the end and a line under it says how many, so the count is never cut with the
+list. It is off by default.
+
+With `review.finding_index_off_diff: true` the index also lists the findings whose
+evidence is not on a line the forge can comment on, under their own count, "Outside
+the diff". They have no thread, so each is listed with its location and not a link.
+The index heading then reads "Inline findings", so the two counts are not mistaken for
+one. More than twelve are cut from the end and a line says how many are not shown; the
+count in the heading is always the full count. A summary too full for the list keeps
+a one-line count of how many findings are outside the diff. Turning `review.finding_index` off
+leaves this list out too. It is off by default.
+
+With `review.fix_prompt_all: true` the summary gains one collapsed block holding a single
+prompt that covers every finding, the ones off the diff included, so a person or a
+coding agent can fix them in one pass. It is built from fields the review already
+holds and costs no model call. A summary too large for it leaves the block out and
+says so. It is off by default, and whether it helps a person or an agent fix more is
+not measured.
+
+GitHub cuts a summary that is too long from the end, and the engineering practices
+block is the last thing written. So when a practices report exists, its size is taken
+off the room first, and the sections that grow with the change (findings an expert
+withheld, design evidence, claims with unsupported source locations) are kept whole in
+order while they fit. Any that do not are left out, and the summary says how many of
+each kind. The block is itself bounded to about 20,000 bytes: past that its lines are cut
+and counted, and the review log lists each finding that blocked. The notices that explain
+what was not reviewed, and the list under "This review is incomplete", are never left out;
+that list names the first 20 files and counts the rest. With no practices report, nothing
+is left out for it.
 
 ## What triage may and may not do
 
@@ -1005,6 +1088,24 @@ followed by a ruleset name, with no traversal, no scheme and no whitespace. It
 is the one analyzer setting that reaches a command line without a path check,
 because a registry reference is a network fetch rather than a file.
 
+## Signing in to a server
+
+`server.url` names the nitpick server that `nitpick login` signed this machine in to. With
+it set and a sign-in stored, `review` replays and records on that server's notary and
+reports to its insights with no flags. It is written by `nitpick login` and removed by
+`nitpick logout`, and like `review.jev` it is ignored when it comes from a repository's own
+`.nitpick.yaml`: the tokens go wherever it points. A flag, or a token in
+`NITPICK_NOTARY_TOKEN` or `NITPICK_INSIGHTS_TOKEN`, always wins over it. See
+[`login`](reference/cli.md#login).
+
+## Exporting traces
+
+`observability` sends a trace of each review run to an OpenTelemetry collector or
+to Langfuse. It is off by default and, like `review.jev`, ignored when it comes
+from a repository's own `.nitpick.yaml`: with `capture_content` on, the reviewed
+source goes wherever the section points. Set it in the user-level file. The keys
+and what a trace contains are in [Observability](observability.md).
+
 ## Keys this version does not recognise
 
 An unrecognised key fails the run rather than being ignored, which is right for
@@ -1077,14 +1178,15 @@ Because a prompt asks and cannot enforce, model-authored prose is scrubbed
 before it is published: em dashes and en-dash separators become commas,
 arrows become words, filler words and chat openers and offers of further
 help are removed, and code spans and fenced blocks are left exactly as the
-model wrote them. The same rules and the same scrub apply to an `@open-nitpick`
+model wrote them. The same rules and the same scrub apply to an `@nitpick-review`
 answer, which is capped at 120 words.
 
 ## The review.mention handle
 
-`review.mention` (default `@open-nitpick`) is the handle a pull request comment
+`review.mention` (default `@nitpick-review`) is the handle a pull request comment
 uses to talk to the reviewer; see the CI page for the workflow that
-answers it.
+answers it. `/nitpick` is a second trigger, with the same commands. It is not a
+setting: the name is fixed, and it works whatever `review.mention` is.
 
 ## Approving a clean review
 
@@ -1125,7 +1227,9 @@ the model finding nothing is what a clean review reports; an operator who
 wants the deterministic half counted says so. With it on, an analyzer that was
 skipped or failed holds the review at a comment, and so does a file
 `golangci-lint` read without checking, such as one a build constraint excluded
-or one the change suppressed.
+or one the change suppressed. A source file git marks binary (a `.gitattributes`
+`binary` or `-diff` line) counts too, since no analyzer reads a binary file;
+list it in `review.ignore` to accept that.
 
 ### Residual findings
 
@@ -1161,6 +1265,14 @@ token needs Pull requests write, which posting reviews already needs.
 `review.skip_markers` lists the phrases that, in a pull request's title,
 body or head commit message, ask for no review. The default is
 `["[skip review]", "[skip nitpick]"]`; the match is case-insensitive.
+
+The author of a pull request writes those places, so by default an author can
+skip the review of their own change. That is intended: the phrases come from the
+accepted configuration, so a change cannot add one of its own, but the person
+who opens it can use one. To change that, set the list. `skip_markers: []` turns
+skipping off, and a repository that wants a phrase an author is unlikely to
+type by accident can name its own. The run reports `skipped` and says which
+phrase it found, so a skipped pull request is visible in the job summary.
 
 ## Not paying twice for the same request
 

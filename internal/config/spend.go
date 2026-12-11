@@ -29,7 +29,7 @@ const (
 // comment event runs in the BASE repository holding the repository's model
 // credential, whoever wrote the comment. On a public repository an open list
 // means every account on the forge can spend the maintainer's money, one
-// "@open-nitpick explain this" at a time, and nothing about a per-answer size cap
+// "@nitpick-review explain this" at a time, and nothing about a per-answer size cap
 // bounds a total whose multiplier is the number of strangers.
 //
 // CONTRIBUTOR is deliberately absent. It means "has a merged commit", which is
@@ -291,4 +291,66 @@ func (r Review) validateSummaryStyle() []error {
 	}
 	return []error{fmt.Errorf("review.summary_style %q is not %s or %s",
 		r.SummaryStyle, SummaryReceipt, SummaryProse)}
+}
+
+// ThreadStyle chooses where a review's summary lives on the pull request.
+type ThreadStyle string
+
+// The two thread styles.
+const (
+	// ThreadReview posts the summary as the body of the review that carries the
+	// inline comments: one notification, resolved as a unit. It is the default
+	// because it is the only shape GitHub lets findings and summary share.
+	ThreadReview ThreadStyle = "review"
+
+	// ThreadSticky keeps one pull request comment that later rounds edit in
+	// place, so the status stays at one address. The inline comments are still
+	// posted as a review.
+	ThreadSticky ThreadStyle = "sticky"
+)
+
+// EffectiveThread resolves the default.
+func (r Review) EffectiveThread() ThreadStyle {
+	if r.Thread == "" {
+		return ThreadReview
+	}
+	return r.Thread
+}
+
+// validateThread checks the style names one of the two.
+func (r Review) validateThread() []error {
+	switch r.EffectiveThread() {
+	case ThreadReview, ThreadSticky:
+		return nil
+	}
+	return []error{fmt.Errorf("review.thread %q is not %s or %s",
+		r.Thread, ThreadReview, ThreadSticky)}
+}
+
+// FindingIndexEnabled reports whether the summary lists the inline findings.
+func (r Review) FindingIndexEnabled() bool { return r.FindingIndex == nil || *r.FindingIndex }
+
+// PublishedImagesURL is where the badge images of this release are served from.
+// The version in the path is the set's own, so an old comment keeps the drawing
+// it was posted with.
+const PublishedImagesURL = "https://nitpick-oss.github.io/nitpick/assets/review/v1"
+
+// EffectiveImagesURL resolves the default.
+func (r Review) EffectiveImagesURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(r.ImagesURL), "/"); u != "" {
+		return u
+	}
+	return PublishedImagesURL
+}
+
+// validateImages checks the address is one a browser will load an image from.
+// A plain http address is refused: GitHub proxies images over https, and an
+// http one is blocked as mixed content or silently upgraded to a host that does
+// not serve it.
+func (r Review) validateImages() []error {
+	u := strings.TrimSpace(r.ImagesURL)
+	if u == "" || strings.HasPrefix(u, "https://") {
+		return nil
+	}
+	return []error{fmt.Errorf("review.images_url %q must start with https://", r.ImagesURL)}
 }

@@ -18,6 +18,21 @@ type TaskContext struct {
 	Lines map[string]int
 	// Spans records partial files; Lines contains only whole-file evidence.
 	Spans map[string][]bundle.SourceSpan
+	// Sections is Text one file at a time, in order, so an expert asked about a task whose
+	// evidence is over its prompt limit can be shown a part of it that is made of whole files.
+	Sections []TaskSection
+	// Reused is true when the model answered this task in an earlier review and that answer was
+	// served from its stored progress. An answer a notary replays is not marked: the notary sits
+	// below the batch, and the report's Notary status says that some were replayed. A claim in the report is then one the model made against
+	// the text the request held then, which is how a claim that looks stale is told from one the
+	// model made again in this run.
+	Reused bool
+}
+
+// TaskSection is the rendering of one file of a design task.
+type TaskSection struct {
+	Path string
+	Text string
 }
 
 // Finding is one issue reported about the change.
@@ -37,7 +52,7 @@ type Finding struct {
 	Line int `json:"line"`
 
 	// EndLine is the last line of a multi-line anchor. Zero means the finding
-	// is anchored to Line alone, which is what open-nitpick's own reviews
+	// is anchored to Line alone, which is what nitpick's own reviews
 	// always produce: the prompt's contract is to anchor AT the defect, and the
 	// hand-authored schema does not offer a model this field.
 	//
@@ -62,7 +77,7 @@ type Finding struct {
 	// as missing a defect it explicitly located, and a benchmark that reports a
 	// competitor missing something it found is worse than one that does not run.
 	//
-	// open-nitpick's own reviews leave this empty: the schema does not offer it
+	// nitpick's own reviews leave this empty: the schema does not offer it
 	// and one finding gets one anchor.
 	AlsoAt []LineSpan `json:"also_at,omitempty"`
 
@@ -156,6 +171,10 @@ type Finding struct {
 	// passed validation. Not serialized: a model does not get to claim it.
 	FixValidated bool `json:"-"`
 
+	// FormatHeld is set when a Go suggestion would leave formatted code unformatted. It is
+	// described and not offered as a one-click change.
+	FormatHeld bool `json:"-"`
+
 	// Source names where the finding came from: a linter's rule id, or the
 	// reviewing model. It is not part of the model-facing schema, since the
 	// model does not get to claim provenance, and it is shown to the reader.
@@ -201,6 +220,9 @@ type Finding struct {
 	// Evidence nothing has to restore it.
 	Unresolved   string `json:"-"`
 	UnresolvedBy string `json:"-"`
+	// PartialView says how much of the evidence an expert's confirmation rested on, when
+	// the task's evidence did not fit the expert's prompt and it was shown part of it.
+	PartialView string `json:"-"`
 
 	// FromAnalyzer records that a deterministic analyzer reported this finding
 	// rather than a model. Source already names WHICH one, but Source is free

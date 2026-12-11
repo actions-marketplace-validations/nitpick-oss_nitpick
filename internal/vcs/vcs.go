@@ -131,6 +131,9 @@ type PullRequest struct {
 	HeadMessage string
 
 	Draft bool
+
+	// Closed is true for a pull request that was closed or merged.
+	Closed bool
 }
 
 // Comment is one inline review comment.
@@ -168,7 +171,19 @@ type Comment struct {
 	// Severity is the finding's severity, carried so a later run can judge a
 	// thread it did not re-read. Empty omits it from the marker.
 	Severity string
+
+	// Title is the finding's one-line title, used to list the comment in the
+	// review summary. Empty is listed as untitled.
+	Title string
+
+	// Mark is how the finding's severity is shown in the summary's list:
+	// an emoji chip, or an image. Empty falls back to the severity's name.
+	Mark string
 }
+
+// SummaryFooter ends a review summary. The list of inline findings is added by
+// the provider after the summary is written, and goes above this line.
+const SummaryFooter = `<div align="center"><sub>Reviewed by nitpick.</sub></div>`
 
 // Diff sides for a review comment, matching GitHub's LEFT/right parameter.
 const (
@@ -209,6 +224,35 @@ type Review struct {
 	// means nothing was priced, which is the case whenever no ceiling is
 	// configured.
 	Spend float64
+
+	// Sticky asks that the summary live in one pull request comment edited in
+	// place, with the review body reduced to a pointer and its markers. A
+	// provider that cannot do that posts the summary in the review as usual.
+	Sticky bool
+
+	// OmitIndex leaves the list of inline findings out of the summary. The zero
+	// value keeps it, so a review built without this field behaves as before.
+	OmitIndex bool
+
+	// GroupIndex lists the findings under one collapsed row per severity, with counts, in place
+	// of the single table.
+	GroupIndex bool
+
+	// OffDiff are the findings whose evidence is not on a line the forge can comment on. They
+	// have no thread to link to, so the index lists them apart, with their location, to keep
+	// every finding of a review in one place. Empty lists nothing.
+	OffDiff []IndexEntry
+}
+
+// IndexEntry is one finding listed in the summary's index without a thread of its own.
+type IndexEntry struct {
+	Path     string
+	Line     int
+	Title    string
+	Severity string
+
+	// Mark is how the severity is shown, as Comment.Mark is. Empty falls back to the name.
+	Mark string
 }
 
 // DirLister is implemented by providers that can name the entries of a
@@ -273,6 +317,10 @@ type PriorComment struct {
 	// the pull request is pushed to; zero when the forge no longer places it
 	// on the diff.
 	Line int
+
+	// StartLine is the first line of a comment that spans several, which is how a
+	// suggestion replacing more than one line is delivered. Zero means Line alone.
+	StartLine int
 
 	// Fingerprint and Class are read back from the marker the comment was
 	// published with. See Comment.Fingerprint.
@@ -416,7 +464,7 @@ type IncrementalDiffer interface {
 // ReviewEvent selects the review disposition.
 type ReviewEvent string
 
-// Review dispositions. open-nitpick defaults to Comment: a bot that can block
+// Review dispositions. nitpick defaults to Comment: a bot that can block
 // merges is a bot people disable.
 const (
 	EventComment        ReviewEvent = "COMMENT"

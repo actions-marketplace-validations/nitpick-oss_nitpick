@@ -14,6 +14,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/learnings"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -23,6 +24,87 @@ import (
 // -event), works out what was asked, and either reviews the pull request
 // again, resolves the thread, or answers the question in the thread with
 // the change and the thread as context.
+// envRespondOnly names the one kind of request a workflow answers. The learn workflow sets it,
+// because it can write and its gate is looser than the parser.
+const envRespondOnly = "NITPICK_RESPOND_ONLY"
+
+// What settleRequest decided about a comment.
+const (
+	skipNone         = ""
+	skipNotAddressed = "not addressed"
+	skipOtherKind    = "other kind"
+)
+
+// settleRequest reads the request again against the mention the accepted policy names, and holds
+// a workflow that answers only one kind to that kind.
+//
+// The mention is the parser's origin, not a yes-or-no gate: the verb is read relative to it, so a
+// change setting `mention: please` turns a maintainer's "please fix all of these" into a fix that
+// writes to the repository. The first parse is a pre-filter that may over-match and now cannot
+// over-act. The restriction is checked on what this returns, so a mention the change chose cannot
+// turn an acceptance into another kind after the check.
+//
+// Unset, NITPICK_RESPOND_ONLY restricts nothing, as in the read-only workflows.
+func settleRequest(body string, fromFile bool, mention, policyMention string, kind converse.Kind, text string) (converse.Kind, string, string, string) {
+	if fromFile && policyMention != mention {
+		k, t, ok := converse.Command(body, policyMention)
+		if !ok {
+			return kind, text, mention, skipNotAddressed
+		}
+		kind, text, mention = k, t, policyMention
+	}
+	if only := os.Getenv(envRespondOnly); only != "" && string(kind) != only {
+		return kind, text, mention, skipOtherKind
+	}
+	return kind, text, mention, skipNone
+}
+
+// capForge is what enforceAnswerCap needs of a forge.
+type capForge interface {
+	CountAnswers(ctx context.Context, ref vcs.Ref) (int, error)
+	ReplyToReviewComment(ctx context.Context, ref vcs.Ref, commentID int64, body string) error
+}
+
+// enforceAnswerCap reports whether review.respond.max_per_pull_request is spent. A spent cap
+// stays silent for every kind but an accept, because a person who typed a hash expects an
+// outcome and would otherwise see nothing happen. That one notice carries no AnswerMarker, so it
+// does not count toward the cap it reports.
+func enforceAnswerCap(ctx context.Context, gh capForge, policy *config.Config, ref vcs.Ref, ev *converse.Event, kind converse.Kind, log *slog.Logger) (bool, error) {
+	cap := policy.Review.Respond.MaxPerPullRequest
+	if cap <= 0 {
+		return false, nil
+	}
+	answered, err := gh.CountAnswers(ctx, ref)
+	switch {
+	case err != nil && !callsAModel(kind):
+		log.Warn("could not count prior answers; this comment calls no model, so it carries on",
+			"error", err, "cap", cap, "kind", kind)
+		return false, nil
+	case err != nil:
+		// The cap exists to bound model spend, and a count that cannot be read cannot show the cap
+		// is unspent, so a kind that calls a model stops. Silent, like a spent cap: a notice here
+		// would itself be an answer nobody counted.
+		log.Warn("could not count prior answers, so this comment is not answered",
+			"error", err, "cap", cap, "kind", kind)
+		return true, nil
+	case answered < cap:
+		return false, nil
+	}
+	log.Info("this pull request has had its answers", "answered", answered, "cap", cap)
+	if kind == converse.KindAcceptLearning && ev.Inline {
+		notice := fmt.Sprintf("@%s Nothing was proposed: this pull request has used its %d answers (`review.respond.max_per_pull_request`).", ev.Author, cap)
+		return true, gh.ReplyToReviewComment(ctx, ref, ev.RootID, notice)
+	}
+	return true, nil
+}
+
+// callsAModel is whether answering this kind spends model credit. Resolve and accept-learning
+// change the forge and nothing else, which is why a cap that bounds spend does not need to stop
+// them when it cannot be read.
+func callsAModel(kind converse.Kind) bool {
+	return kind != converse.KindResolve && kind != converse.KindAcceptLearning
+}
+
 func runRespond(ctx context.Context, args []string) error {
 	var (
 		f         reviewFlags
@@ -35,13 +117,13 @@ func runRespond(ctx context.Context, args []string) error {
 	fs.StringVar(&f.configPath, "config", "", "path to .nitpick.yaml (default: <repo>/.nitpick.yaml)")
 	fs.StringVar(&eventPath, "event", os.Getenv("GITHUB_EVENT_PATH"), "the event payload (default: GITHUB_EVENT_PATH)")
 	fs.StringVar(&eventName, "event-name", os.Getenv("GITHUB_EVENT_NAME"), "the event name (default: GITHUB_EVENT_NAME)")
-	fs.StringVar(&mention, "mention", "", "the handle to answer to (default: review.mention, @open-nitpick)")
+	fs.StringVar(&mention, "mention", "", "the handle to answer to (default: review.mention, @nitpick-review)")
 	fs.StringVar(&f.owner, "owner", "", "GitHub repository owner (default: GITHUB_REPOSITORY)")
 	fs.StringVar(&f.repoName, "repo-name", "", "GitHub repository name (default: GITHUB_REPOSITORY)")
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
 	fs.StringVar(&f.logFormat, "log-format", "text", "log format: text or json")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: nitpick respond [flags]\n\nAnswers a pull request comment that mentions the reviewer: \"@open-nitpick review\" resumes the review,\n\"@open-nitpick restart-review\" starts a fresh review,\n\"@open-nitpick resolve\" on a thread resolves it, anything else is a question answered in the thread.\nRuns inside GitHub Actions on issue_comment and pull_request_review_comment events.\n\nFlags:")
+		fmt.Fprintln(os.Stderr, "Usage: nitpick respond [flags]\n\nAnswers a pull request comment that mentions the reviewer: \"@nitpick-review review\" resumes the review,\n\"@nitpick-review restart-review\" starts a fresh review,\n\"@nitpick-review resolve\" on a thread resolves it, anything else is a question answered in the thread.\nRuns inside GitHub Actions on issue_comment and pull_request_review_comment events.\n\nFlags:")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -118,17 +200,19 @@ func runRespond(ctx context.Context, args []string) error {
 	// repository. The first parse above is a pre-filter that may over-match
 	// and now cannot over-act, and this costs no forge call, since the policy
 	// is already in hand.
-	if fromFile && policy.Review.Mention != mention {
-		kind, text, ok = converse.Command(ev.Body, policy.Review.Mention)
-		if !ok {
-			log.Info("the comment addresses the mention this change names, not the accepted one; nothing to do",
-				"comment", ev.CommentID)
-			return nil
-		}
-		// And the handle every message below quotes back. Telling somebody to
-		// retype the checkout's mention is telling them to retype the one this
-		// parser has just stopped accepting.
-		mention = policy.Review.Mention
+	// The mention comes back too: every message below quotes it, and telling somebody to retype
+	// the checkout's mention is telling them to retype the one this parser has just stopped
+	// accepting.
+	kind, text, mention, skip := settleRequest(ev.Body, fromFile, mention, policy.Review.Mention, kind, text)
+	switch skip {
+	case skipNotAddressed:
+		log.Info("the comment addresses the mention this change names, not the accepted one; nothing to do",
+			"comment", ev.CommentID)
+		return nil
+	case skipOtherKind:
+		log.Info("this workflow answers only one kind of request; nothing to do",
+			"kind", kind, "only", os.Getenv(envRespondOnly), "comment", ev.CommentID)
+		return nil
 	}
 
 	// Who is allowed to spend the repository's money by talking to the
@@ -143,19 +227,8 @@ func runRespond(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	if cap := policy.Review.Respond.MaxPerPullRequest; cap > 0 {
-		answered, err := gh.CountAnswers(ctx, ref)
-		switch {
-		case err != nil:
-			// Not fatal, and not a silent pass either: the cap exists to bound
-			// spending, so a run that cannot count what it has already answered
-			// says so rather than answering anyway without mentioning it.
-			log.Warn("could not count prior answers, so the per-pull-request cap "+
-				"is not being enforced on this comment", "error", err, "cap", cap)
-		case answered >= cap:
-			log.Info("this pull request has had its answers", "answered", answered, "cap", cap)
-			return nil
-		}
+	if stop, err := enforceAnswerCap(ctx, gh, policy, ref, ev, kind, log); stop || err != nil {
+		return err
 	}
 
 	// Before the acknowledgement, for the reason the association check is:
@@ -211,6 +284,40 @@ func runRespond(ctx context.Context, args []string) error {
 			return gh.CommentOnPullRequest(ctx, ref, fmt.Sprintf("@%s `%s resolve` works on an inline thread; on the conversation there is nothing to resolve.", ev.Author, mention))
 		}
 		return resolveOnRequest(ctx, gh, policy, ref, ev, log)
+
+	case converse.KindLearn:
+		// The model client is built when a draft needs one, so a request the repository has not
+		// enabled, or one refused for its class, is answered without needing a key.
+		generate := func(ctx context.Context, text string) (learnings.Entry, error) {
+			client, err := llm.BuildContext(ctx, policy.Models.ResolveModel(config.RoleReview))
+			if err != nil {
+				return learnings.Entry{}, err
+			}
+			client.SetLogger(log)
+			return learnDrafter(client)(ctx, text)
+		}
+		drafted, err := runLearn(ctx, gh, policy, ref, ev, text, mention, generate, log)
+		if err != nil {
+			_ = gh.React(ctx, ref, ev.CommentID, ev.Inline, "confused")
+			return err
+		}
+		if !drafted {
+			// Refused, and the reply in the thread says why. A thumbs up would read as done.
+			return nil
+		}
+		return gh.React(ctx, ref, ev.CommentID, ev.Inline, "+1")
+
+	case converse.KindAcceptLearning:
+		accepted, err := runAcceptLearning(ctx, gh, policy, ref, ev, text, mention, gh.Bot, log)
+		if err != nil {
+			_ = gh.React(ctx, ref, ev.CommentID, ev.Inline, "confused")
+			return err
+		}
+		if !accepted {
+			// Refused, and the reply in the thread says why.
+			return nil
+		}
+		return gh.React(ctx, ref, ev.CommentID, ev.Inline, "+1")
 
 	case converse.KindFix:
 		return runFix(ctx, gh, policy, ref, ev, converse.FixesAll(text), log)

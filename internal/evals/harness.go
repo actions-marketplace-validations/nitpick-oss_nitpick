@@ -48,6 +48,13 @@ const (
 	// measuring the default under a label it did not earn.
 	EnvReasoning = "NITPICK_EVAL_REASONING"
 
+	// EnvMaxTokens sets models.default.max_tokens for the run. A cap low enough
+	// that the model's reasoning fills it makes the first call come back empty at
+	// the length cap, which is the case the retry with reasoning off exists for
+	// and which fixtures this small never reach at the shipped ceiling. Empty
+	// sends none, as every earlier number here did.
+	EnvMaxTokens = "NITPICK_EVAL_MAX_TOKENS"
+
 	// EnvRuns sets how many times each fixture is reviewed, which is what makes
 	// a stability column possible.
 	EnvRuns = "NITPICK_EVAL_RUNS"
@@ -298,6 +305,11 @@ type Options struct {
 	// measures two variants of the engine against the same corpus.
 	Tune func(*config.Config)
 
+	// Decider, when set, answers the review.jev stage in place of the real client. It
+	// is how a study records the exact state the decision model was shown for each
+	// finding, and scores it, without the engine knowing.
+	Decider review.Decider
+
 	// buildClient constructs the model client. It is unexported and nil in
 	// every real run, where llm.Build is used.
 	//
@@ -308,6 +320,12 @@ type Options struct {
 	// neighbours, since a cost column silently reading zero is indistinguishable
 	// from a model that charged almost nothing.
 	buildClient func(config.ModelSpec) (*llm.Client, error)
+
+	// Standards, when set, is handed to every review in the run as the measurement
+	// of the base revision, so an arm can compare a reviewer told a repository's
+	// conventions with one that is not. The caller measured it, so the harness has
+	// no checkout to read it from.
+	Standards *review.StandardsRef
 }
 
 // LoadDotEnv reads KEY=VALUE pairs from path into the process environment
@@ -389,6 +407,12 @@ func OptionsFromEnv() (Options, error) {
 			return opts, fmt.Errorf("%s: %w", EnvEngineLog, err)
 		}
 		opts.Log = slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	}
+
+	if raw := strings.TrimSpace(os.Getenv(EnvMaxTokens)); raw != "" {
+		if n, err := strconv.Atoi(raw); err != nil || n < 1 {
+			return opts, fmt.Errorf("%s=%q: want a positive integer", EnvMaxTokens, raw)
+		}
 	}
 
 	if raw := strings.TrimSpace(os.Getenv(EnvRuns)); raw != "" {
@@ -664,7 +688,28 @@ func buildRepo(dir string, f Fixture) error {
 // captureProvider records the published review instead of sending it anywhere.
 type captureProvider struct {
 	*vcs.Local
-	review *vcs.Review
+	review  *vcs.Review
+	fixture Fixture
+}
+
+// PullRequest is the local one with the fixture's own title, body and head message laid over it,
+// when it has any. A working-tree review reports none, so without this a fixture could not say
+// what the author wrote beside the change.
+func (c *captureProvider) PullRequest(ctx context.Context, ref vcs.Ref) (*vcs.PullRequest, error) {
+	pr, err := c.Local.PullRequest(ctx, ref)
+	if err != nil || pr == nil {
+		return pr, err
+	}
+	if c.fixture.PRTitle != "" {
+		pr.Title = c.fixture.PRTitle
+	}
+	if c.fixture.PRBody != "" {
+		pr.Body = c.fixture.PRBody
+	}
+	if c.fixture.HeadMessage != "" {
+		pr.HeadMessage = c.fixture.HeadMessage
+	}
+	return pr, nil
 }
 
 func (c *captureProvider) PublishReview(_ context.Context, _ vcs.Ref, r vcs.Review) error {
@@ -900,11 +945,12 @@ func RunWithPersona(ctx context.Context, model Model, f Fixture, runIndex int, o
 		roles = built
 	}
 
-	provider := &captureProvider{Local: vcs.NewLocal(dir, io.Discard)}
+	provider := &captureProvider{Local: vcs.NewLocal(dir, io.Discard), fixture: f}
 
 	engine := review.NewEngine(cfg, provider, review.NoPolicy("offline fixtures have no forge base"),
 		func(*config.Config) (*llm.Roles, error) { return roles, nil }, cmpLogger(opts.Log))
 	engine.Roles = roles
+	engine.Decider = opts.Decider
 	if cfg.Review.GenerationLookups {
 		engine.RepoRoot = dir
 	}
@@ -933,6 +979,11 @@ func RunWithPersona(ctx context.Context, model Model, f Fixture, runIndex int, o
 			return out
 		}
 		engine.Knowledge = k
+	}
+
+	if opts.Standards != nil {
+		engine.Standards = opts.Standards
+		engine.StandardsStatus = review.StandardsStatus{State: review.StandardsActive, Standards: len(opts.Standards.Report().Standards())}
 	}
 
 	ctx = llm.WithToolChatObserver(ctx, func(callCtx context.Context, call llm.ToolChatObservation) error {
@@ -1139,6 +1190,10 @@ func evalConfig(model Model) *config.Config {
 		// by NITPICK_EVAL_SERVICE_TIER. Empty is the provider default.
 		ServiceTier: strings.TrimSpace(os.Getenv(EnvServiceTier)),
 		Reasoning:   config.ReasoningLevel(strings.TrimSpace(os.Getenv(EnvReasoning))),
+	}
+
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(EnvMaxTokens))); err == nil && n > 0 {
+		cfg.Models.Default.MaxTokens = n
 	}
 
 	if model.RouteFile != "" {

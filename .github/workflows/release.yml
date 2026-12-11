@@ -19,6 +19,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The major tag is pushed with the App token, which a stored credential
+          # from the workflow's own token would override.
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -38,7 +41,7 @@ jobs:
           cd dist
           [ -f checksums.txt ] || sha256sum -- * > checksums.txt
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v3.10.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v3.10.1
 
       # One Sigstore bundle per asset, checksums included, so a verifier
       # needs the asset, its bundle, and the identity below, nothing else:
@@ -67,11 +70,22 @@ jobs:
           fi
 
       # The Action is used as @vN; the major tag follows every vN.x.y
-      # release so that pin gets the fixes without a rewrite.
+      # release so that pin gets the fixes without a rewrite. The tag ruleset
+      # lets only the nitpick App create or move a tag, and the workflow's own
+      # token cannot be added to it, so the push uses the App's token.
+      - id: app
+        if: ${{ !contains(github.ref_name, '-') }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NITPICK_APP_ID }}
+          private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+
       - name: Move the major tag
         if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           major="${GITHUB_REF_NAME%%.*}"
           [ "$major" = "$GITHUB_REF_NAME" ] && exit 0
           git tag -f "$major" "$GITHUB_REF_NAME"
-          git push -f origin "$major"
+          git push -f "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$major"

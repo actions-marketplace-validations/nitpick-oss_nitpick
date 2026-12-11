@@ -311,3 +311,51 @@ func TestFastReviewReadsMoreThanTenChangedFiles(t *testing.T) {
 		t.Fatalf("whole-change receipt missing: %+v", provider.published)
 	}
 }
+
+// A full review stands in as coverage only when every skipped file was an ordinary exclusion. The
+// answer comes from bundle.Skip.Ordinary, and each reason is checked here so the engine cannot keep
+// a private list that drifts from it again.
+func TestAFullReviewIsReusableCoverageOnlyWhenEverySkipWasOrdinary(t *testing.T) {
+	reasons := []string{
+		bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonBinary, bundle.ReasonDeleted, bundle.ReasonNoChanges,
+		bundle.ReasonFileLimit, bundle.ReasonUnavailable, bundle.ReasonTooLarge, bundle.ReasonOverBudget, bundle.ReasonNotText,
+	}
+	for _, reason := range reasons {
+		skip := bundle.Skip{Path: "a", Reason: reason}
+		report := &Report{Plan: &bundle.Plan{Skipped: []bundle.Skip{skip}}}
+		if got := report.ReusableCoverage(); got != skip.Ordinary() {
+			t.Errorf("a skip for %q: ReusableCoverage = %v, want %v", reason, got, skip.Ordinary())
+		}
+	}
+	if !(&Report{Plan: &bundle.Plan{}}).ReusableCoverage() {
+		t.Error("a full review with nothing skipped must be reusable coverage")
+	}
+}
+
+// classifySkips words the receipt, and bundle.Skip.Ordinary decides coverage. They are separate
+// questions, and the one reason they split on is ReasonNotText: a file that is not valid UTF-8 is
+// routine on the receipt (nobody can act on it) but not ordinary for coverage, so a fast review
+// that skipped one still errors. That was kept on purpose in #417: a file no reviewer could read is
+// still a file nobody reviewed. Each row is pinned so moving a reason is a decision and not a side
+// effect of editing one list.
+func TestSkipReasonsAreClassifiedForTheReceiptAndForCoverageSeparately(t *testing.T) {
+	for _, tc := range []struct {
+		reason         string
+		ordinary, hole bool
+	}{
+		{bundle.ReasonIgnored, true, false}, {bundle.ReasonGenerated, true, false}, {bundle.ReasonBinary, true, false},
+		{bundle.ReasonDeleted, true, false}, {bundle.ReasonNoChanges, true, false},
+		{bundle.ReasonFileLimit, false, true}, {bundle.ReasonUnavailable, false, true},
+		{bundle.ReasonTooLarge, false, true}, {bundle.ReasonOverBudget, false, true},
+		{bundle.ReasonNotText, false, false},
+	} {
+		skip := bundle.Skip{Path: "a", Reason: tc.reason}
+		if got := skip.Ordinary(); got != tc.ordinary {
+			t.Errorf("%q: Ordinary = %v, want %v", tc.reason, got, tc.ordinary)
+		}
+		_, unread := classifySkips(&Report{Plan: &bundle.Plan{Skipped: []bundle.Skip{skip}}})
+		if (unread == 1) != tc.hole {
+			t.Errorf("%q: classifySkips unread = %d, want hole %v", tc.reason, unread, tc.hole)
+		}
+	}
+}
