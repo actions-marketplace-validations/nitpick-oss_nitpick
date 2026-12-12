@@ -12,7 +12,8 @@ import { Switch } from '@/components/ui/switch'
 import { useApi } from '@/hooks/use-api'
 import { describe, sendJSON } from '@/lib/api'
 import { aliasOf, emptyPrice, parseAmount, priceDraftOf, priceLabel, rate, readPrice, type PriceDraft } from '@/lib/gateway'
-import type { GatewayModel, GatewayProvider } from '@/lib/types'
+import type { GatewayModel, GatewayProvider, ListedModel } from '@/lib/types'
+import { ModelPicker } from './picker'
 import { Choice, Confirm, Failure, RowActions, useAction } from './parts'
 
 type Models = { models: GatewayModel[]; catalog_version: string }
@@ -189,6 +190,8 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
   const [upstream, setUpstream] = useState(model?.upstream_model ?? '')
   const [alias, setAlias] = useState('')
   const [price, setPrice] = useState<PriceDraft>(model ? priceDraftOf(model.price) : emptyPrice)
+  // True while the price in the fields is one a pick put there and the administrator has not touched since.
+  const [filled, setFilled] = useState(false)
   const [ceiling, setCeiling] = useState(model?.max_output_tokens ? String(model.max_output_tokens) : '')
   const { busy, error, run } = useAction(onDone)
   const provider = providers.find((p) => String(p.id) === providerId)
@@ -197,6 +200,42 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
   const ceilingOK = ceiling.trim() === '' || (/^\d+$/.test(ceiling.trim()) && Number(ceiling) > 0 && Number(ceiling) <= 1_000_000)
   const ready = (model !== undefined || (providerId !== '' && upstream.trim() !== '')) && priceError === '' && ceilingOK
   const preview = provider && upstream.trim() ? aliasOf(provider.kind, upstream) : ''
+
+  /** The administrator's own edit to the price, which is theirs from then on and is kept when the provider changes. */
+  function edit(next: PriceDraft) {
+    setPrice(next)
+    setFilled(false)
+  }
+
+  /** Choosing a model fills its name and, where the list knows one, its price, which stays editable. A price the provider reported is filled in too, and saving it makes it the administrator's. */
+  function pick(m: ListedModel) {
+    setUpstream(m.id)
+    if (m.price && m.price_source === 'provider') {
+      setPrice(priceDraftOf(m.price))
+      setFilled(true)
+    } else if (filled) {
+      setPrice(emptyPrice)
+      setFilled(false)
+    }
+  }
+
+  /** Typing a name makes it a different model from the one picked, so a price the pick filled goes. */
+  function type(name: string) {
+    setUpstream(name)
+    if (filled) {
+      setPrice(emptyPrice)
+      setFilled(false)
+    }
+  }
+
+  /** A price a pick filled was for a model of the old provider's list, so it goes with the old provider. A name is kept, since it may have been typed. */
+  function chooseProvider(id: string) {
+    setProviderId(id)
+    if (filled) {
+      setPrice(emptyPrice)
+      setFilled(false)
+    }
+  }
 
   function submit(e: FormEvent) {
     e.preventDefault()
@@ -232,12 +271,16 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
             <DialogTitle>{model ? `Edit ${model.alias}` : 'Add a model'}</DialogTitle>
             <DialogDescription>Leave the price empty to use the catalog's, where it has one. A price of zero is a price.</DialogDescription>
           </DialogHeader>
-          {!model && <Choice label="Provider" value={providerId} items={providers.map((p) => ({ value: String(p.id), label: p.name }))} onChange={setProviderId} />}
-          <div className="space-y-1.5">
-            <Label htmlFor="gw-upstream">The provider's name for it</Label>
-            <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
-            {preview && !model && <p className="text-muted-foreground text-xs">People ask for it as <code>{alias.trim() || preview}</code>.</p>}
-          </div>
+          {!model && <Choice label="Provider" value={providerId} items={providers.map((p) => ({ value: String(p.id), label: p.name }))} onChange={chooseProvider} />}
+          {model ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="gw-upstream">The provider&apos;s name for it</Label>
+              <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
+            </div>
+          ) : (
+            <ModelPicker providerId={providerId} value={upstream} onType={type} onPick={pick} />
+          )}
+          {preview && !model && <p className="text-muted-foreground -mt-2 text-xs">People ask for it as <code>{alias.trim() || preview}</code>.</p>}
           {!model && (
             <div className="space-y-1.5">
               <Label htmlFor="gw-alias">Name for it here (optional)</Label>
@@ -247,14 +290,14 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">Price, dollars per million tokens</legend>
             <div className="grid grid-cols-2 gap-3">
-              <Rate id="gw-in" label="Input" value={price.input} onChange={(v) => setPrice({ ...price, input: v })} />
-              <Rate id="gw-out" label="Output" value={price.output} onChange={(v) => setPrice({ ...price, output: v })} />
-              <Rate id="gw-cr" label="Cache read" value={price.cacheRead} onChange={(v) => setPrice({ ...price, cacheRead: v })} hint="optional" />
-              <Rate id="gw-cw" label="Cache write" value={price.cacheWrite} onChange={(v) => setPrice({ ...price, cacheWrite: v })} hint="optional" />
+              <Rate id="gw-in" label="Input" value={price.input} onChange={(v) => edit({ ...price, input: v })} />
+              <Rate id="gw-out" label="Output" value={price.output} onChange={(v) => edit({ ...price, output: v })} />
+              <Rate id="gw-cr" label="Cache read" value={price.cacheRead} onChange={(v) => edit({ ...price, cacheRead: v })} hint="optional" />
+              <Rate id="gw-cw" label="Cache write" value={price.cacheWrite} onChange={(v) => edit({ ...price, cacheWrite: v })} hint="optional" />
             </div>
             {priceError && <p className="text-destructive text-xs" role="alert">{priceError}</p>}
             {(price.input || price.output || price.cacheRead || price.cacheWrite) && (
-              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => setPrice(emptyPrice)}>
+              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => edit(emptyPrice)}>
                 Clear the price, to use the catalog&apos;s where it has one
               </Button>
             )}
