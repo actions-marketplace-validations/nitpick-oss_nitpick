@@ -420,10 +420,15 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			// Built after the others, once every role is known.
 			continue
 		case "gateway":
-			c, err := buildGateway(ctx, cfg, db, acc, acc, log)
+			c, flush, err := buildGateway(ctx, cfg, db, acc, acc, log)
 			if err != nil {
 				closeStore()
 				return zero, nil, err
+			}
+			closeDB := closeStore
+			closeStore = func() {
+				flush()
+				closeDB()
 			}
 			components = append(components, c)
 			continue
@@ -543,7 +548,7 @@ func buildIDP(cfg *fileConfig, providers []server.Provider, db *database.DB, acc
 		if !cfg.grantsRole(c.Role) {
 			return nil, fmt.Errorf("idp: client %q needs the %q role, which no role rule grants to anyone", c.ID, c.Role)
 		}
-		clients = append(clients, idp.Client{ID: c.ID, SecretHash: c.SecretHash, RedirectURIs: c.RedirectURIs, Role: server.Role(c.Role)})
+		clients = append(clients, idp.Client{ID: c.ID, SecretHash: c.SecretHash, RedirectURIs: c.RedirectURIs, Role: server.Role(c.Role), Name: c.Name, LaunchURL: c.LaunchURL})
 	}
 	return idp.NewComponent(state.New(db), acc, idp.Options{Issuer: cfg.IDP.Issuer, Keys: keys, Clients: clients, EmailDomain: cfg.IDP.EmailDomain}, log)
 }

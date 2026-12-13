@@ -264,6 +264,34 @@ export type SystemInfo = {
   limits: Record<string, string>
 }
 
+/** One insights MCP tool as GET /v1/insights/mcp describes it. */
+export type MCPToolInfo = {
+  name: string
+  title: string
+  description: string
+  read_only: boolean
+  idempotent: boolean
+  requires_write: boolean
+}
+
+/** One SEP-2640 agent skill served by the insights MCP endpoint. */
+export type MCPSkillInfo = {
+  name: string
+  uri: string
+  description: string
+  requires_write: boolean
+  resources: string[]
+}
+
+/** What GET /v1/insights/mcp returns for the MCP & Agents hub page. */
+export type MCPInfo = {
+  endpoint: string
+  extension: string
+  instructions: string
+  tools: MCPToolInfo[]
+  skills: MCPSkillInfo[]
+}
+
 /** A provisioned machine credential as the server lists it. It never carries the secret. */
 export type MachineToken = {
   id: number
@@ -308,6 +336,9 @@ export type GatewayProvider = {
   base_url: string
   enabled: boolean
   allow_private: boolean
+  allow_all_models: boolean
+  default_price: PriceCard | null
+  ceiling_price: PriceCard | null
   key_set: boolean
   key_hint: string
   sealed_under: string
@@ -322,7 +353,7 @@ export type GatewayProvider = {
 export type PriceCard = { input: number; output: number; cache_read: number; cache_write: number }
 
 /** The price a model is held to and where it came from: the administrator, the SDK catalog, or none. */
-export type EffectivePrice = { source: 'admin' | 'catalog' | 'none'; card: PriceCard | null }
+export type EffectivePrice = { source: 'admin' | 'catalog' | 'provider_default' | 'ceiling' | 'none'; card: PriceCard | null }
 
 export type GatewayModel = {
   id: number

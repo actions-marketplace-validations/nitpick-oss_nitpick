@@ -39,6 +39,7 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 		c.store.fail("build an upstream request", err)
 		c.giveBack(cl)
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not build the request")
+		c.endSpan(cl, http.StatusInternalServerError, "gateway_error", nil, err)
 		return
 	}
 	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
@@ -46,13 +47,15 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 		c.store.fail("call the provider", err)
 		c.giveBack(cl)
 		openAIError(w, http.StatusBadGateway, "server_error", "provider_unreachable", "the gateway could not reach the provider")
+		c.endSpan(cl, http.StatusBadGateway, "provider_unreachable", nil, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		c.giveBack(cl)
-		c.passUpstreamError(w, resp.StatusCode, resp.Header.Get("Retry-After"), answer)
+		status, code := c.passUpstreamError(w, resp.StatusCode, resp.Header.Get("Retry-After"), answer)
+		c.endSpan(cl, status, code, nil, errUpstream)
 		return
 	}
 
@@ -70,6 +73,7 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 	var source, outcome string
 	var u Usage
 	warned := false
+	capturing := c.tracer != nil && c.tracer.CapturesContent()
 
 	// The provider's lines are read apart from the writing, so a quiet provider can be told apart from a
 	// slow client and the caller can be sent a comment while it waits.
@@ -104,14 +108,29 @@ feed:
 			if !open {
 				break feed
 			}
-			if rest, ok := bytes.CutPrefix(line, []byte("data: ")); ok && seen == nil && bytes.Contains(rest, []byte(`"usage"`)) {
-				var chunk struct {
-					Usage *usageBody `json:"usage"`
+			if rest, ok := sseData(line); ok {
+				delta, model, reason := streamChunkMeta(rest)
+				if model != "" {
+					cl.respModel = model
 				}
-				if json.Unmarshal(rest, &chunk) == nil && chunk.Usage != nil {
-					seen = chunk.Usage
-					u, cost, source, outcome = c.priced(cl, seen)
-					line = append([]byte("data: "), withCost(rest, cost)...)
+				if reason != "" {
+					cl.finishReason = reason
+				}
+				if delta != "" {
+					cl.sp.firstToken()
+					if capturing {
+						cl.capture(delta)
+					}
+				}
+				if bytes.Contains(rest, []byte(`"usage"`)) {
+					var chunk struct {
+						Usage *usageBody `json:"usage"`
+					}
+					if json.Unmarshal(rest, &chunk) == nil && chunk.Usage != nil && (seen == nil || hasUsageData(*chunk.Usage)) {
+						seen = chunk.Usage
+						u, cost, source, outcome = c.priced(cl, seen)
+						line = append([]byte("data: "), withCost(rest, cost)...)
+					}
 				}
 			}
 			c.extendWriteDeadline(rc, &warned)
@@ -140,6 +159,10 @@ feed:
 	// told, in the form an OpenAI-compatible client reads an error from a stream, so it does not take a
 	// short answer for a finished one. A caller that hung up cancels the request, which also ends the
 	// scan with an error: that is no fault of the provider's, and there is no one left to tell.
+	var spanErr error
+	if scanErr != nil {
+		spanErr = scanErr
+	}
 	if scanErr != nil && r.Context().Err() == nil {
 		c.store.fail("read the provider's stream", scanErr)
 		_, _ = w.Write([]byte("data: {\"error\":{\"message\":\"the provider's stream broke before it finished\",\"type\":\"server_error\",\"code\":\"provider_stream_error\"}}\n\n"))
@@ -148,8 +171,18 @@ feed:
 	if seen == nil {
 		// No usage arrived: the provider ignored the request for it, or the stream was cut. The call
 		// may have been billed in part, so it is charged its reservation and the row says it was a guess.
-		c.settle(cl, Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated)
+		paid := c.settle(cl, Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated)
+		c.endSpan(cl, http.StatusOK, streamCode(spanErr), paid, spanErr)
 		return
 	}
-	c.settle(cl, u, cost, source, outcome)
+	paid := c.settle(cl, u, cost, source, outcome)
+	c.endSpan(cl, http.StatusOK, streamCode(spanErr), paid, spanErr)
+}
+
+// streamCode is the error code of a stream that broke after it began, and "" for a clean end.
+func streamCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "provider_stream_error"
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
 // Prefix is the path the component owns. The admin API sits under it and not under
@@ -29,6 +30,7 @@ const maxBody = 16 << 10
 type Component struct {
 	store  *Store
 	tokens server.TokenSource
+	tracer telemetry.Tracer
 }
 
 // NewComponent returns the component over a store. tokens finds the gateway tokens that
@@ -162,6 +164,10 @@ type providerBody struct {
 	BaseURL      string `json:"base_url"`
 	APIKey       string `json:"api_key"`
 	AllowPrivate bool   `json:"allow_private"`
+
+	AllowAllModels bool       `json:"allow_all_models"`
+	DefaultPrice   *priceBody `json:"default_price"`
+	CeilingPrice   *priceBody `json:"ceiling_price"`
 }
 
 func (c *Component) createProvider(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +176,19 @@ func (c *Component) createProvider(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, err := c.store.CreateProvider(r.Context(), NewProvider(b), actor(r))
+	def, err := b.DefaultPrice.card()
+	if err != nil {
+		c.refuse(w, r, "gateway.provider.create", "provider", err)
+		return
+	}
+	ceil, err := b.CeilingPrice.card()
+	if err != nil {
+		c.refuse(w, r, "gateway.provider.create", "provider", err)
+		return
+	}
+	in := NewProvider{Name: b.Name, Kind: b.Kind, BaseURL: b.BaseURL, APIKey: b.APIKey, AllowPrivate: b.AllowPrivate,
+		AllowAllModels: b.AllowAllModels, DefaultPrice: def, CeilingPrice: ceil}
+	p, err := c.store.CreateProvider(r.Context(), in, actor(r))
 	if err != nil {
 		c.refuse(w, r, "gateway.provider.create", "provider", err)
 		return
@@ -179,10 +197,15 @@ func (c *Component) createProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 type providerPatchBody struct {
-	Enabled      *bool   `json:"enabled"`
-	BaseURL      *string `json:"base_url"`
-	AllowPrivate *bool   `json:"allow_private"`
-	APIKey       *string `json:"api_key"`
+	Enabled           *bool      `json:"enabled"`
+	BaseURL           *string    `json:"base_url"`
+	AllowPrivate      *bool      `json:"allow_private"`
+	APIKey            *string    `json:"api_key"`
+	AllowAllModels    *bool      `json:"allow_all_models"`
+	DefaultPrice      *priceBody `json:"default_price"`
+	ClearDefaultPrice bool       `json:"clear_default_price"`
+	CeilingPrice      *priceBody `json:"ceiling_price"`
+	ClearCeilingPrice bool       `json:"clear_ceiling_price"`
 }
 
 func (c *Component) updateProvider(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +219,20 @@ func (c *Component) updateProvider(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, err := c.store.UpdateProvider(r.Context(), pid, ProviderPatch(b), actor(r))
+	def, err := b.DefaultPrice.card()
+	if err != nil {
+		c.refuse(w, r, "gateway.provider.update", "provider", err)
+		return
+	}
+	ceil, err := b.CeilingPrice.card()
+	if err != nil {
+		c.refuse(w, r, "gateway.provider.update", "provider", err)
+		return
+	}
+	patch := ProviderPatch{Enabled: b.Enabled, BaseURL: b.BaseURL, AllowPrivate: b.AllowPrivate, APIKey: b.APIKey,
+		AllowAllModels: b.AllowAllModels, DefaultPrice: def, ClearDefaultPrice: b.ClearDefaultPrice,
+		CeilingPrice: ceil, ClearCeilingPrice: b.ClearCeilingPrice}
+	p, err := c.store.UpdateProvider(r.Context(), pid, patch, actor(r))
 	if err != nil {
 		c.refuse(w, r, "gateway.provider.update", "provider", err)
 		return

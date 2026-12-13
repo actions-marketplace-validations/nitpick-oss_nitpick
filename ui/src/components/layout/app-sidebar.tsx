@@ -1,4 +1,4 @@
-import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon, ExternalLinkIcon } from 'lucide-react'
 import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -14,7 +14,7 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from '@/components/ui/sidebar'
-import { canAdminister, hasComponent, hasRole } from '@/lib/session'
+import { canAdminister, hasComponent, hasRole, session } from '@/lib/session'
 import { UserMenu } from './user-menu'
 
 type Item = { to: string; label: string; icon: typeof FlameIcon; end?: boolean }
@@ -26,6 +26,7 @@ const insights: Item[] = [
   { to: '/insights/reviews', label: 'Reviews', icon: GitPullRequestArrowIcon },
   { to: '/insights/repos', label: 'Repositories', icon: FolderGitIcon },
   { to: '/insights/learnings', label: 'Learnings', icon: LightbulbIcon },
+  { to: '/insights/mcp', label: 'MCP', icon: PlugIcon },
 ]
 const notary: Item[] = [{ to: '/notary', label: 'Records', icon: DatabaseIcon, end: false }]
 const gateway: Item[] = [
@@ -94,7 +95,25 @@ export function AppSidebar() {
             </SidebarGroupContent>
           </SidebarGroup>
         ))}
-        {groups.length === 0 && (
+        {session.links.length > 0 && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Applications</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {session.links.map((l) => (
+                  <SidebarMenuItem key={l.url}>
+                    {/* A plain anchor, not a router link: the target is another application, opened in this tab. */}
+                    <SidebarMenuButton tooltip={l.name} render={<a href={l.url} aria-label={`Open ${l.name}`} />}>
+                      <ExternalLinkIcon />
+                      <span>{l.name}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {groups.length === 0 && session.links.length === 0 && (
           <p className="text-muted-foreground px-4 py-3 text-sm group-data-[collapsible=icon]:hidden">
             This account holds no role that opens a page.
           </p>

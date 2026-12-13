@@ -35,9 +35,13 @@ const (
 	deepPlausibleConfidence = 0.75
 
 	// deepEvidenceLines and deepEvidenceChars bound the diff the critique is
-	// shown around each finding's cited line.
-	deepEvidenceLines = 20
-	deepEvidenceChars = 2400
+	// shown around each finding's cited line; deepSourceLines and
+	// deepSourceChars bound the surrounding file window when the batch holds
+	// full file text.
+	deepEvidenceLines = 35
+	deepEvidenceChars = 4000
+	deepSourceLines   = 25
+	deepSourceChars   = 2400
 
 	submitGrades = "submit_grades"
 )
@@ -213,15 +217,16 @@ func jaccard(a, b []string) float64 {
 
 // critiqueGrade is one grade from the critique.
 type critiqueGrade struct {
-	Number   int    `json:"number"`
-	Evidence string `json:"evidence"`
-	Reason   string `json:"reason"`
+	Number      int    `json:"number"`
+	Evidence    string `json:"evidence"`
+	Reason      string `json:"reason"`
+	DuplicateOf *int   `json:"duplicate_of,omitempty"`
 }
 
 // deepCritiqueKeeps is the rule that turns a grade into a decision. It lives in
 // code, where a test can see the dial move, rather than in the prompt's wording.
 func deepCritiqueKeeps(evidence string, f Finding) bool {
-	switch evidence {
+	switch strings.ToLower(strings.TrimSpace(evidence)) {
 	case "proven":
 		return true
 	case "plausible":
@@ -247,12 +252,12 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	opts := append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), tool, choice)
 	msgs := []llms.Message{
 		{Role: llms.RoleSystem, Content: system},
-		{Role: llms.RoleUser, Content: critiqueRequest(findings, filesByPath(plan))},
+		{Role: llms.RoleUser, Content: critiqueRequestWithSources(findings, filesByPath(plan), sourcesByPath(plan))},
 	}
 
 	key := e.stageKeyFor("critique", client, system, msgs[1].Content, findingPaths(findings), opts...)
 	if grades, reused := loadStageChecked[[]critiqueGrade](e.progress, key, rankStage, func(grades []critiqueGrade) bool {
-		return len(grades) > 0
+		return hasUsableGrades(grades, len(findings))
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
 		return applyGrades(findings, grades)
@@ -262,8 +267,9 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	var ok bool
 	if err == nil {
 		grades, ok = parseGrades(resp)
+		grades = normalizeGradeNumbers(grades, len(findings))
 	}
-	if err == nil && (!ok || len(grades) == 0) {
+	if err == nil && (!ok || !hasUsableGrades(grades, len(findings))) {
 		// A critique that gave no usable grades is asked once more without
 		// reasoning. It can be cut at the output cap, empty or part way through
 		// its grades, or it can spend its whole output thinking and end without
@@ -275,6 +281,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		resp, err = e.generateDeep(ctx, client, msgs, opts, deepCallTimeout)
 		if err == nil {
 			grades, ok = parseGrades(resp)
+			grades = normalizeGradeNumbers(grades, len(findings))
 		}
 	}
 	if err != nil {
@@ -284,21 +291,73 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	e.log().Info("deep-review critique answered", "findings", len(findings),
 		"prompt_tokens", resp.Usage.PromptTokens, "completion_tokens", resp.Usage.CompletionTokens,
 		"reasoning_tokens", resp.Usage.ReasoningTokens)
-	if !ok || len(grades) == 0 {
-		e.log().Warn("the critique returned no grades; keeping every finding", "findings", len(findings))
+	if !ok || !hasUsableGrades(grades, len(findings)) {
+		e.log().Warn("the critique returned no usable grades; keeping every finding", "findings", len(findings))
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}
 	}
 	saveStage(e.progress, key, rankStage, grades)
 	return applyGrades(findings, grades)
 }
 
+// normalizeGradeNumbers converts cleanly 1-based grade numbering (1..n with no
+// 0 entry) to 0-based numbering so a model that uses 1-based numbering does not
+// shift every grade or drop finding 0.
+func normalizeGradeNumbers(grades []critiqueGrade, n int) []critiqueGrade {
+	if len(grades) == 0 || n <= 0 {
+		return grades
+	}
+	allOneBased := true
+	hasN := false
+	for _, g := range grades {
+		if g.Number < 1 || g.Number > n {
+			allOneBased = false
+			break
+		}
+		if g.Number == n {
+			hasN = true
+		}
+	}
+	if !allOneBased || !hasN {
+		return grades
+	}
+	out := make([]critiqueGrade, len(grades))
+	for i, g := range grades {
+		g.Number--
+		if g.DuplicateOf != nil && *g.DuplicateOf >= 1 && *g.DuplicateOf <= n {
+			d := *g.DuplicateOf - 1
+			g.DuplicateOf = &d
+		}
+		out[i] = g
+	}
+	return out
+}
+
+func hasUsableGrades(grades []critiqueGrade, n int) bool {
+	for _, g := range normalizeGradeNumbers(grades, n) {
+		if g.Number >= 0 && g.Number < n {
+			return true
+		}
+	}
+	return false
+}
+
 // applyGrades keeps or withholds each finding by its grade. A finding with no
-// grade is withheld, as it was before the grades could be reused.
+// grade is withheld, as it was before the grades could be reused. A finding
+// marked duplicate_of another is withheld only when the target survives and
+// does not form a cycle, so a broken or cyclic duplicate pointer never drops
+// the only copy of a real defect.
 func applyGrades(findings []Finding, grades []critiqueGrade) ([]Finding, []Overruled, *StageStatus) {
+	grades = normalizeGradeNumbers(grades, len(findings))
 	byNumber := make(map[int]critiqueGrade, len(grades))
 	for _, g := range grades {
 		if g.Number >= 0 && g.Number < len(findings) {
 			byNumber[g.Number] = g
+		}
+	}
+	survives := make([]bool, len(findings))
+	for i, f := range findings {
+		if g, graded := byNumber[i]; graded && deepCritiqueKeeps(g.Evidence, f) {
+			survives[i] = true
 		}
 	}
 	var kept []Finding
@@ -308,20 +367,48 @@ func applyGrades(findings []Finding, grades []critiqueGrade) ([]Finding, []Overr
 		switch {
 		case !graded:
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert, Reason: "the critique returned no grade for it"})
-		case deepCritiqueKeeps(g.Evidence, f):
-			kept = append(kept, f)
-		default:
+		case !survives[i]:
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert,
 				Reason: fmt.Sprintf("graded %s (%s)", g.Evidence, oneLine(g.Reason))})
+		default:
+			if target, dup := resolveCritiqueDuplicate(i, byNumber, survives); dup {
+				withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert,
+					Reason: fmt.Sprintf("repeats %q at %s:%d (%s)", oneLine(findings[target].Title), findings[target].Path, findings[target].Line, oneLine(g.Reason))})
+				continue
+			}
+			kept = append(kept, f)
 		}
 	}
 	return kept, withheld, nil
 }
 
+// resolveCritiqueDuplicate follows duplicate_of pointers from start and
+// returns the surviving canonical index when the chain is valid and acyclic.
+func resolveCritiqueDuplicate(start int, byNumber map[int]critiqueGrade, survives []bool) (int, bool) {
+	g, ok := byNumber[start]
+	if !ok || g.DuplicateOf == nil {
+		return 0, false
+	}
+	visited := map[int]bool{start: true}
+	cur := *g.DuplicateOf
+	for {
+		if cur < 0 || cur >= len(survives) || !survives[cur] || visited[cur] {
+			return 0, false
+		}
+		visited[cur] = true
+		next := byNumber[cur].DuplicateOf
+		if next == nil {
+			return cur, true
+		}
+		cur = *next
+	}
+}
+
 const critiqueSchema = `{"type":"object","properties":{"grades":{"type":"array","items":{"type":"object","properties":{` +
 	`"number":{"type":"integer","description":"The draft comment's number."},` +
 	`"evidence":{"type":"string","enum":["proven","plausible","unsupported"]},` +
-	`"reason":{"type":"string","description":"One short sentence explaining the grade."}},` +
+	`"reason":{"type":"string","description":"One short sentence explaining the grade."},` +
+	`"duplicate_of":{"type":"integer","description":"Number of an earlier surviving comment reporting the same single root cause; omit when distinct."}},` +
 	`"required":["number","evidence","reason"]}}},"required":["grades"]}`
 
 // parseGrades reads the submit_grades call, if the reply made one.
@@ -341,15 +428,15 @@ func parseGrades(resp *llms.Response) ([]critiqueGrade, bool) {
 	return nil, false
 }
 
-// critiqueRequest lists the findings the critique grades, each with the diff
-// around the line it cites, so the critique grades what the code shows and
-// not only the finding's own quotation of it.
-//
-// The grades decide which findings are withheld, so the request is data the
-// way the validator's is: the findings were written by a model that read the
-// author's diff, and the diff window is the author's own text. Every field is
-// flattened and defanged and the whole list sits inside the claim marker.
+// critiqueRequest builds the critique payload from diffs without source windows.
 func critiqueRequest(findings []Finding, files map[string]*diff.File) string {
+	return critiqueRequestWithSources(findings, files, nil)
+}
+
+// critiqueRequestWithSources lists the findings the critique grades alongside
+// the diff and surrounding file window around each cited line. Every field is
+// flattened and defanged and the whole list sits inside the claim marker.
+func critiqueRequestWithSources(findings []Finding, files map[string]*diff.File, sources map[string]string) string {
 	var b strings.Builder
 	b.WriteString("## Draft comments\n\n")
 	b.WriteString(untrustedClaimFence + "\n")
@@ -368,10 +455,51 @@ func critiqueRequest(findings []Finding, files map[string]*diff.File) string {
 				fmt.Fprintf(&b, "    Diff around the cited lines:\n%s\n", defang(clip(window, deepEvidenceChars)))
 			}
 		}
+		if src := sources[f.Path]; src != "" && f.Line > 0 {
+			if ctxWindow := sourceWindow(src, f.Line, deepSourceLines); ctxWindow != "" {
+				fmt.Fprintf(&b, "    Surrounding file context:\n%s\n", defang(clip(ctxWindow, deepSourceChars)))
+			}
+		}
 		b.WriteString("\n")
 	}
 	b.WriteString(untrustedClaimFence + "\n")
 	return b.String()
+}
+
+// sourcesByPath collects the new-side file text carried in plan so the critique
+// can see unchanged lines (such as earlier guards or sibling definitions) around
+// a small diff hunk without making extra model turns.
+func sourcesByPath(plan *bundle.Plan) map[string]string {
+	if plan == nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, batch := range plan.Batches {
+		for _, entry := range batch.Entries {
+			if entry.File != nil && entry.Content != "" && !entry.Truncated {
+				out[entry.File.Path] = entry.Content
+			}
+		}
+	}
+	return out
+}
+
+// sourceWindow returns numbered lines within radius of line from content.
+func sourceWindow(content string, line, radius int) string {
+	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	if len(lines) == 0 || line <= 0 {
+		return ""
+	}
+	lo := max(1, line-radius)
+	hi := min(len(lines), line+radius)
+	if lo > hi {
+		return ""
+	}
+	var b strings.Builder
+	for n := lo; n <= hi; n++ {
+		fmt.Fprintf(&b, "    %d: %s\n", n, lines[n-1])
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // clip shortens s to at most n bytes, marking the cut.

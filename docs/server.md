@@ -538,6 +538,8 @@ idp:
       secret_hash: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
       redirect_uris: [https://nitpick.example.com/investigation/api/v1/auth/sso/default/callback]
       role: insights                       # who may sign in to this client
+      name: Investigation                  # the label of the link in the web app
+      launch_url: https://nitpick.example.com/investigation/api/v1/auth/sso/default/start?return_to=/
 ```
 
 Make the key with `openssl ecparam -name prime256v1 -genkey -noout`. Only P-256 is
@@ -560,6 +562,14 @@ the server works out at the moment of the request, so someone removed from a gro
 refused at their next sign-in to the client, not at the next login here. The role must be
 one that a role rule grants to someone; the server refuses to start otherwise, and a
 `deny` rule does not count as a grant.
+
+**A link to the application.** A client with a `launch_url` shows a link in the web app,
+named by `name` (the id when `name` is empty), to every person who holds its `role`. The
+link opens in the same tab and is the application's own start of sign-in, so a person
+arrives signed in. The address must be https (http only for localhost) and on a host that
+one of the client's `redirect_uris` uses, so a typo cannot send people to another site.
+The list is worked out on each page load from the same roles, so it follows a role being
+granted or removed.
 
 **What the application is told.** The ID token (ES256, five minutes) carries `sub`
 (`password:alice`), `email` with `email_verified: true`, `name`, `groups` (what the
@@ -654,6 +664,28 @@ upstream model name, and a price. The price is the first of these that exists:
    Mistral, Cerebras, Perplexity and Z.ai). The SDK dates none of its prices, so the hub shows which
    SDK release they came from;
 3. none, and then the model cannot be called, because a dollar cap has nothing to count it with.
+
+#### Allowing all models
+
+A provider with `allow_all_models` set takes a model nobody defined. A caller writes the provider's name,
+a slash and the upstream model, such as `openrouter/qwen/qwen3.8-27b`, and the server sends `qwen/qwen3.8-27b`
+to that provider. The prefix is the only way a provider is chosen: a name with no matching prefix is an
+unknown model. A defined model always wins, so an alias that happens to look like a prefix still means
+the model it was defined as. A provider that is turned off refuses its pass-through names as it refuses
+its models.
+
+A pass-through call is priced by the first of these that exists, and the ledger records which one:
+
+1. the SDK's catalog, for the provider's kind and the upstream model (`catalog`);
+2. the provider's `default_price` (`provider_default`);
+3. the provider's `ceiling_price`, a deliberately high fixed rate so that a cap over-counts and holds
+   (`ceiling`).
+
+With none of the three the call is refused as unpriced, so a cap is never skipped. Set the prices with
+`default_price` and `ceiling_price` on `POST` and `PUT /v1/gateway/admin/providers`, in the shape of a model's
+price, and remove one with `clear_default_price` or `clear_ceiling_price`. `GET /v1/gateway/models` does
+not list pass-through names, which are not known; it lists the providers that take them under
+`allow_all_models`, each with the prefix to write.
 
 OpenRouter, `ollama` and `custom` models have no catalog entry and need a price. An explicit price of zero
 is a price: a model on your own hardware does cost nothing a token.
@@ -767,6 +799,56 @@ Who a cap counts is worth knowing:
 
 The ledger holds one row per call: who, which model, token counts, cost, where the price came from.
 It holds no prompt and no answer. `GET /v1/gateway/admin/usage` sums it by person, model and day.
+
+### Exporting a trace of every call
+
+With `gateway.observability` enabled, the gateway sends one OpenTelemetry span for every call it
+proxies, to any OTLP/HTTP collector. The keys are the ones of the review exporter's `observability`
+block, except that only `exporter: otlp` is offered here.
+
+```yaml
+gateway:
+  master_key_file: /etc/nitpick-secrets/gateway-master-key
+  observability:
+    enabled: true
+    endpoint: https://investigation.example.com   # spans go to <endpoint>/v1/traces
+    headers_env: NITPICK_GATEWAY_TRACE_HEADERS    # holds "Authorization=Bearer <project key>"
+    capture_content: false
+    sample_ratio: 1
+    service_name: nitpick-gateway
+```
+
+The headers are read from the environment variable named by `headers_env`, never from the file.
+With `enabled: true` the server will not start if the endpoint is not an http or https URL, the
+variable is empty, or the gateway is not in `components`. The server flushes queued spans when it
+shuts down. A collector that is down loses spans and never fails a call.
+
+On the Helm chart, put the variable in `extraEnv` and take its value from a Secret you manage:
+`valueFrom: {secretKeyRef: {name: my-secret, key: headers}}`.
+
+A span is a generation, named `gateway.chat` or `gateway.embeddings`, and covers one call from the
+moment its model was found to the moment it settled. Calls refused before that, for a bad token or a
+body that names no model the gateway has, have no span. It carries:
+
+| Attribute | Meaning |
+|---|---|
+| `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.provider.name` | `chat` or `embeddings`, and the provider kind. |
+| `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.finish_reasons` | The provider's model name and, when reported, the response model and finish reason. |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | What the provider reported. Absent when it reported none. |
+| `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.usage.reasoning.output_tokens` | Cached prompt and reasoning output tokens; emitted when non-zero. |
+| `nitpick.alias`, `nitpick.provider` | The alias the caller used, and the provider's name in the hub. |
+| `user.id`, `nitpick.caller` | A 16-character hash of the caller's owner. Never a name and never a token. |
+| `nitpick.cost_usd`, `nitpick.price_source`, `nitpick.outcome` | What the call was charged, whether the figure was `catalog`, `admin`, `reported` or `none`, and `ok` or `estimated`. |
+| `langfuse.observation.cost_details` | JSON USD cost (`total`, plus per-category parts when priced from a card) so collectors such as Investigation and Langfuse record spend automatically. |
+| `nitpick.usage_reported` | `false` when the provider gave no usage and the call was charged its reservation. |
+| `http.response.status_code`, `nitpick.error_code` | What the caller was told, and the gateway's code for a failure. Only the error's type is exported, never a provider's words. |
+| `nitpick.duration_ms`, `nitpick.time_to_first_token_ms`, `langfuse.observation.completion_start_time` | The call's length, and for a stream the time to the first answer token. |
+| `nitpick.stream` | Whether the call was streamed. |
+
+With `capture_content: false` a span holds metadata only. With `true` it also holds the request body
+and the answer text, after the same secret redaction the review exporter applies. A streamed answer
+is kept to its first 64 KiB, and an embedding's vector is not kept. Content leaves the host, so turn
+it on only for a collector you run or trust.
 
 ### Making calls
 
