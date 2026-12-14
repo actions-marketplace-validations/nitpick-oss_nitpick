@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.12.2](https://github.com/nitpick-oss/nitpick/compare/v3.12.1...v3.12.2) (2026-12-14)
+
+
+### Fixes
+
+* **ci:** semver tag filter for release workflows and security dep updates ([#536](https://github.com/nitpick-oss/nitpick/issues/536)) ([9b4faca](https://github.com/nitpick-oss/nitpick/commit/9b4facaa0555ae15028b3e8e691b73f5048f97a4))
+
+## [3.12.1](https://github.com/nitpick-oss/nitpick/compare/v3.12.0...v3.12.1) (2026-12-14)
+
+
+### Fixes
+
+* **insights:** local repo registration and keyring-first auth fallback ([#532](https://github.com/nitpick-oss/nitpick/issues/532)) ([7068522](https://github.com/nitpick-oss/nitpick/commit/70685222ead481dcd0cef62c85cd5b3ed794992d))
+* **review:** recover from truncated output and split oversized single-hunk files ([#534](https://github.com/nitpick-oss/nitpick/issues/534)) ([942d922](https://github.com/nitpick-oss/nitpick/commit/942d9221af0f1bd0880bfe29394ebef54b5465ad))
+
+## [3.12.0](https://github.com/nitpick-oss/nitpick/compare/v3.11.0...v3.12.0) (2026-12-14)
+
+
+### Features
+
+* **gateway:** price unlisted models from the SDK's best-effort cards ([#529](https://github.com/nitpick-oss/nitpick/issues/529)) ([57172f0](https://github.com/nitpick-oss/nitpick/commit/57172f04838ba317750ac3193c0a0b435310d913))
+* **gateway:** provider fallback prices UI and review timeout fixes ([#530](https://github.com/nitpick-oss/nitpick/issues/530)) ([7aad1e5](https://github.com/nitpick-oss/nitpick/commit/7aad1e5a9c607a54a72b023291546ab5de613a9d))
+
 ## [3.11.0](https://github.com/nitpick-oss/nitpick/compare/v3.10.3...v3.11.0) (2026-12-14)
 
 
