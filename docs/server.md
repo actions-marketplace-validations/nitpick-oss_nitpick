@@ -668,8 +668,9 @@ upstream model name, and a price. The price is the first of these that exists:
 #### Allowing all models
 
 A provider with `allow_all_models` set takes a model nobody defined. A caller writes the provider's name,
-a slash and the upstream model, such as `openrouter/qwen/qwen3.8-27b`, and the server sends `qwen/qwen3.8-27b`
-to that provider. The prefix is the only way a provider is chosen: a name with no matching prefix is an
+a slash or a colon and the upstream model, such as `openrouter/qwen/qwen3.8-27b` or `openrouter:qwen/qwen3.8-27b`
+(the form `nitpick` itself writes), and the server sends `qwen/qwen3.8-27b` to that provider. The prefix ends at
+the first colon or slash. The prefix is the only way a provider is chosen: a name with no matching prefix is an
 unknown model. A defined model always wins, so an alias that happens to look like a prefix still means
 the model it was defined as. A provider that is turned off refuses its pass-through names as it refuses
 its models.
@@ -677,18 +678,26 @@ its models.
 A pass-through call is priced by the first of these that exists, and the ledger records which one:
 
 1. the SDK's catalog, for the provider's kind and the upstream model (`catalog`);
-2. the provider's `default_price` (`provider_default`);
-3. the provider's `ceiling_price`, a deliberately high fixed rate so that a cap over-counts and holds
+2. the price the provider itself lists for that exact model (`provider_listing`), read from
+   `{base_url}/models` with the provider's own key, for the kinds whose listing states prices (OpenRouter
+   today; the provider view shows `prices_from_listing`). A listing is kept in memory for 15 minutes (spread
+   by 20 percent), one request serves every call that waits for it, and when a refresh fails the last good
+   listing keeps pricing for up to a further hour. A missing, zero, negative, unreadable or implausible price
+   (over $5,000 per million tokens for any rate) is not a price, and a listing that cannot be had is
+   skipped, never treated as free. Editing a provider's key or address drops its listing. An unusable
+   listing is logged once per provider;
+3. the provider's `default_price` (`provider_default`);
+4. the provider's `ceiling_price`, a deliberately high fixed rate so that a cap over-counts and holds
    (`ceiling`).
 
-With none of the three the call is refused as unpriced, so a cap is never skipped. Set the prices with
+With none of the four the call is refused as unpriced, so a cap is never skipped. Set the prices with
 `default_price` and `ceiling_price` on `POST` and `PUT /v1/gateway/admin/providers`, in the shape of a model's
 price, and remove one with `clear_default_price` or `clear_ceiling_price`. `GET /v1/gateway/models` does
 not list pass-through names, which are not known; it lists the providers that take them under
 `allow_all_models`, each with the prefix to write.
 
-OpenRouter, `ollama` and `custom` models have no catalog entry and need a price. An explicit price of zero
-is a price: a model on your own hardware does cost nothing a token.
+OpenRouter models have no catalog entry and are priced from the provider's listing; `ollama` and
+`custom` models have neither and need a price. An explicit price of zero is a price: a model on your own hardware does cost nothing a token.
 
 #### Choosing a model
 

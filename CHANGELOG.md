@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.11.0](https://github.com/nitpick-oss/nitpick/compare/v3.10.3...v3.11.0) (2026-12-14)
+
+
+### Features
+
+* **gateway:** price pass-through models from the provider listing ([#526](https://github.com/nitpick-oss/nitpick/issues/526)) ([027d7ef](https://github.com/nitpick-oss/nitpick/commit/027d7ef20aaeeb0da9714a6ed5aff2e8961c874e))
+
+## [3.10.3](https://github.com/nitpick-oss/nitpick/compare/v3.10.2...v3.10.3) (2026-12-13)
+
+
+### Fixes
+
+* **gateway:** translate reasoning fields per upstream provider ([#525](https://github.com/nitpick-oss/nitpick/issues/525)) ([d3d3db1](https://github.com/nitpick-oss/nitpick/commit/d3d3db10c3833fe008a362960ec1793e7b9905a3))
+
+## [3.10.2](https://github.com/nitpick-oss/nitpick/compare/v3.10.1...v3.10.2) (2026-12-13)
+
+
+### Fixes
+
+* **gateway:** route pass-through names written provider:model ([#523](https://github.com/nitpick-oss/nitpick/issues/523)) ([1a56392](https://github.com/nitpick-oss/nitpick/commit/1a563921db09e584b8be4d41ee7c86012280f034))
+
 ## [3.10.1](https://github.com/nitpick-oss/nitpick/compare/v3.10.0...v3.10.1) (2026-12-13)
 
 
