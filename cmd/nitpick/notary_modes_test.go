@@ -58,25 +58,24 @@ func TestEveryReviewModeReplaysWithNoModelRequest(t *testing.T) {
 		name   string
 		run    func(context.Context, []string) error
 		config func(string) string
+		args   []string
 		// severity is what the fixture rates its finding, "error" when empty.
 		severity string
-		// skipReason, when set, says the fixture cannot drive this mode.
-		skipReason string
 	}{
 		{name: "review", run: runReview},
+		{name: "review -profile engineering", run: runReview, args: []string{"-profile", "engineering"}, config: func(s string) string {
+			return s + "practices:\n  required: [slop-tells]\n"
+		}},
 		{name: "review.votes 3", run: runReview, config: func(s string) string { return s + "  votes: 3\n" }},
 		{name: "pedantic persona (a second, style pass)", run: runReview, config: func(s string) string { return s + "persona:\n  nitpick: pedantic\n" }},
 		{name: "residual approve judge", run: runReview, severity: "info", config: func(s string) string {
 			return s + "  min_severity: info\n  approve:\n    enabled: true\n    residual:\n      enabled: true\n"
 		}},
 		{name: "fast-review", run: runFastReview},
-		{name: "deep-review", run: runDeepReview, skipReason: "its agents read the repository through tool calls, which the fixture model cannot make"},
+		{name: "deep-review", run: runDeepReview},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skipReason != "" {
-				t.Skip(tc.skipReason)
-			}
 			model := newFakeModel(t)
 			if tc.severity != "" {
 				model.severity.Store(&tc.severity)
@@ -84,7 +83,7 @@ func TestEveryReviewModeReplaysWithNoModelRequest(t *testing.T) {
 			repo := gitRepo(t, model)
 			url, _ := notaryServer(t)
 			t.Setenv(EnvNotaryToken, "ci-secret")
-			args := []string{"-notary", url}
+			args := append([]string{"-notary", url}, tc.args...)
 			if tc.config != nil {
 				args = append(args, "-config", writeConfig(t, repo, tc.config))
 			}
@@ -125,5 +124,29 @@ func TestEveryReviewModeReplaysWithNoModelRequest(t *testing.T) {
 				t.Errorf("the replay said something else:\n live   %s\n replay %s", findingTitles(live), findingTitles(replay))
 			}
 		})
+	}
+}
+
+// TestReviewEngineeringProfileCompletesAgainstFakeModel exercises the
+// single-pass engineering review + validation + triage path without a database
+// so local runs verify what the notary replay test runs in CI.
+func TestReviewEngineeringProfileCompletesAgainstFakeModel(t *testing.T) {
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	cfgPath := writeConfig(t, repo, func(s string) string {
+		return s + "practices:\n  required: [slop-tells]\n"
+	})
+	out, err := reviewVia(t, runReview, repo, "-profile", "engineering", "-config", cfgPath)
+	if err != nil {
+		t.Fatalf("engineering review: %v (out=%v)", err, out)
+	}
+	if n, _ := out["findings"].([]any); len(n) == 0 {
+		t.Fatalf("engineering review found nothing: %v", out)
+	}
+	if got := model.callsMatching("triaging findings"); got == 0 {
+		t.Errorf("triage calls = %d, want >= 1 under single-pass engineering profile", got)
+	}
+	if got := model.callsMatching(`"submit_findings"`); got != 0 {
+		t.Errorf("submit_findings calls = %d, want 0 under single-pass engineering profile", got)
 	}
 }
