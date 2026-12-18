@@ -39,6 +39,8 @@ type recordedSpan struct {
 }
 
 // Start records a span, parented to the one in ctx when this Recorder made it.
+// Recorder stays OTel-SDK-free and assigns no trace ID, so unlike otlpTracer
+// it does not synthesize a trace-ID fallback session for anonymous KindRun spans.
 func (r *Recorder) Start(ctx context.Context, name string, kind Kind, attrs ...Attr) (context.Context, Span) {
 	parent := -1
 	if p, ok := ctx.Value(recorderKey{r}).(int); ok {
@@ -50,6 +52,13 @@ func (r *Recorder) Start(ctx context.Context, name string, kind Kind, attrs ...A
 	r.mu.Unlock()
 	s := &recordedSpan{r: r, idx: idx}
 	s.Set(attrs...)
+	if sessionID := resolveSession(ctx, attrs); sessionID != "" {
+		ctx = WithSession(ctx, sessionID)
+		s.Set(
+			String(AttrSessionID, sessionID),
+			String(AttrLangfuseSessionID, sessionID),
+		)
+	}
 	return context.WithValue(ctx, recorderKey{r}, idx), s
 }
 
