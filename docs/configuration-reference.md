@@ -1652,6 +1652,11 @@ DeniedPaths are globs that no automatic fix may change, added to the built-in li
 boolean, default `false`.
 Enabled lets `nitpick autofix` run.
 
+### `review.autofix.escalate_to_agent`
+
+boolean, default `false`.
+EscalateToAgent falls back from the fast fix model to the three-role agentic pipeline when findings fail checks or the critic, while never escalating findings the fix model explicitly declined.
+
 ### `review.autofix.fix_partial`
 
 boolean, default `false`.
@@ -1697,6 +1702,11 @@ RequireChecks refuses to propose a change that the checks did not pass, or that 
 boolean, default `false`.
 UseModel lets the models.fix model handle a finding that carries no suggestion to apply.
 
+### `review.autofix.verify_completeness`
+
+boolean, default `false`.
+VerifyCompleteness runs the fix critic on non-agentic model fixes after checks pass so symptom-only or partial fixes are sent back for another attempt or rejected instead of proposed.
+
 ### `review.budget.completion_ratio`
 
 number, default `0.25`.
@@ -1730,7 +1740,7 @@ Output is dollars per million completion tokens, on the same terms.
 ### `review.budget.scope`
 
 string, default `run`.
-Scope says what the ceiling covers. One of: run, pull_request.
+Scope says what the ceiling covers (each invocation independently, or cumulative across pushes via the sticky summary's budget-spent marker). One of: run, pull_request.
 
 ### `review.concurrency`
 
@@ -2101,6 +2111,16 @@ Verify turns on a pass that checks each model finding against the repository wit
 
 integer, default `0`.
 Votes reviews each batch of files this many times at once and keeps the findings a majority of the runs report, so a finding only one run produced is dropped before the critique and triage see it. Zero and one review once.
+
+### `review.walkthrough.diagram`
+
+boolean, default `false`.
+Diagram appends a Mermaid flowchart grouping changed directories and files when two or more files changed.
+
+### `review.walkthrough.enabled`
+
+boolean, default `false`.
+Enabled appends a collapsed file-by-file change summary table to the review summary.
 
 ### `review.whole_pull_request`
 

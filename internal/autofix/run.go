@@ -122,6 +122,13 @@ func Run(ctx context.Context, p Policy, cands []Candidate, skipped []Skip, d Dep
 		if remaining, passed, err = tryModel(ctx, p, d, remaining, original, work, fixedBy, &rep); err != nil {
 			return rep, err
 		}
+		if len(remaining) > 0 && p.EscalateToAgent && d.Roles.complete() {
+			if rep.Why != "" {
+				rep.trail("escalating %d non-declined finding(s) to agentic pipeline after: %s", len(remaining), rep.Why)
+			}
+			rep.Why = ""
+			remaining, passed = pipeline(ctx, p, d, remaining, original, work, fixedBy, &rep)
+		}
 	}
 	for _, c := range remaining {
 		rep.Unfixed = append(rep.Unfixed, Item{Candidate: c, Reason: whyLeft(p, d, rep.Why)})
@@ -218,32 +225,118 @@ func readFiles(ctx context.Context, d Deps, cands []Candidate, rep *Report) (map
 }
 
 // tryModel asks the model for the remaining candidates, up to the policy's number of
-// attempts. A candidate that fails the checks is retried with what they printed. It
-// returns what is still unfixed, and the verdict when the change as it now stands
-// passed the checks.
+// attempts. A finding the model declines is settled immediately and never re-asked or
+// escalated on a later attempt. A candidate that fails the checks (or the critic when
+// VerifyCompleteness is set) is retried with feedback.
 func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, original, work, fixedBy map[string]string, rep *Report) ([]Candidate, *Verdict, error) {
 	var feedback string
+	var lastFailure string
 	for attempt := 1; attempt <= p.maxAttempts(); attempt++ {
+		if len(remaining) == 0 {
+			return nil, nil, nil
+		}
 		rep.Attempts = attempt
 		cand, by, reasons, err := modelPass(ctx, d, remaining, work, feedback)
 		if err != nil {
 			return remaining, nil, err
 		}
+
+		// Settle explicitly declined findings right away so a sibling check failure
+		// never asks the model again about a finding it already refuted, and an
+		// escalation to the agent never receives a declined finding.
+		active := remaining[:0:0]
+		for _, c := range remaining {
+			key := c.key()
+			if _, edited := by[key]; edited {
+				active = append(active, c)
+				continue
+			}
+			if why, declined := reasons[key]; declined {
+				rep.Unfixed = append(rep.Unfixed, Item{Candidate: c, Reason: why})
+				rep.trail("attempt %d: %s:%d declined: %s", attempt, c.Finding.Path, c.Finding.Line, why)
+				continue
+			}
+			active = append(active, c)
+		}
+		remaining = active
+
+		// Zero edits means nothing to verify or retry. Explicitly declined findings
+		// were already settled above; any remaining non-declined findings are
+		// returned for agent escalation when configured.
+		if len(by) == 0 {
+			if len(remaining) > 0 {
+				if p.EscalateToAgent && d.Roles.complete() {
+					rep.Why = "the model produced no change for it"
+					return remaining, nil, nil
+				}
+				rep.Unfixed = append(rep.Unfixed, withReasons(remaining, reasons, by)...)
+			}
+			return nil, nil, nil
+		}
+
 		if v := d.Guards.Check(original, cand); v != nil {
 			// A guard is policy and not a failure to retry.
 			rep.Unfixed = append(rep.Unfixed, itemsFor(remaining, "the fix was refused: "+v.Error())...)
 			return nil, nil, nil
 		}
+		changed := diffEdits(original, cand)
 		verdict := Verdict{}
 		if d.Verify != nil {
-			if verdict, err = d.Verify(ctx, diffEdits(original, cand)); err != nil {
+			if verdict, err = d.Verify(ctx, changed); err != nil {
 				return remaining, nil, err
 			}
 		}
 		if verdict.Ran && !verdict.Passed {
 			feedback = verdict.Detail
+			lastFailure = fmt.Sprintf("the checks failed after %d attempt(s)", attempt)
 			continue
 		}
+
+		if p.VerifyCompleteness && d.Roles != nil && d.Roles.Critic != nil {
+			checks := "No check could be run on this change, so nothing but your reading shows that it works."
+			if verdict.Ran {
+				checks = "The configured checks passed on this change. That shows the tests that exist pass, and not that the fix is complete."
+			}
+			files := map[string]string{}
+			cfindings := make([]fix.Finding, 0, len(remaining))
+			for _, c := range remaining {
+				files[c.Finding.Path] = work[c.Finding.Path]
+				cfindings = append(cfindings, c.Finding)
+			}
+			crit, cerr := d.Roles.Critic(ctx, fix.CritiqueRequest{
+				Request: fix.Request{Findings: cfindings, Files: files},
+				Diff:    diffText(work, cand),
+				Checks:  checks,
+				Changed: changed,
+			})
+			if cerr != nil {
+				rep.trail("attempt %d: the critic could not run: %v", attempt, cerr)
+				rep.Why = "the critic could not run, so the change was not validated: " + cerr.Error()
+				if p.EscalateToAgent && d.Roles.complete() {
+					return remaining, nil, nil
+				}
+				rep.Unfixed = append(rep.Unfixed, failureItems(remaining, reasons, by, rep.Why)...)
+				return nil, nil, nil
+			}
+			switch {
+			case crit.Accepted():
+				rep.trail("attempt %d: the critic accepted: %s", attempt, crit.Reason)
+			case crit.Rejected():
+				rep.trail("attempt %d: the critic rejected the change: %s", attempt, crit.Reason)
+				rep.Why = "the critic rejected the change: " + strings.TrimSpace(crit.Reason)
+				if p.EscalateToAgent && d.Roles.complete() {
+					return remaining, nil, nil
+				}
+				rep.Unfixed = append(rep.Unfixed, failureItems(remaining, reasons, by, rep.Why)...)
+				return nil, nil, nil
+			default:
+				feedback = "The critic did not accept your change:\n" + crit.Feedback()
+				lastFailure = fmt.Sprintf("the critic did not accept the change after %d attempt(s): %s", attempt, short(crit.Feedback(), 200))
+				rep.trail("attempt %d: the critic asked for changes: %s", attempt, crit.Reason)
+				continue
+			}
+		}
+
 		for k, who := range by {
 			fixedBy[k] = who
 		}
@@ -256,7 +349,10 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 		}
 		return nil, nil, nil
 	}
-	rep.Why = fmt.Sprintf("the checks failed after %d attempt(s)", p.maxAttempts())
+	if lastFailure == "" {
+		lastFailure = fmt.Sprintf("the checks failed after %d attempt(s)", p.maxAttempts())
+	}
+	rep.Why = lastFailure
 	return remaining, nil, nil
 }
 
@@ -417,17 +513,41 @@ func modelPass(ctx context.Context, d Deps, cands []Candidate, work map[string]s
 	}
 	by := map[string]string{}
 	reasons := map[string]string{}
-	for _, c := range cands {
+	for i, c := range cands {
 		key := c.key()
-		if edit, named := res.Edits[c.Finding.Path]; named && edit != work[c.Finding.Path] {
-			by[key] = "model"
+		if why, ok := res.Declined[i+1]; ok {
+			reasons[key] = "the model declined: " + strings.TrimSpace(why)
 			continue
 		}
 		if why, ok := res.Skipped[c.Finding.Path]; ok {
 			reasons[key] = "the model declined: " + strings.TrimSpace(why)
+			continue
+		}
+		if edit, named := res.Edits[c.Finding.Path]; named && edit != work[c.Finding.Path] {
+			by[key] = "model"
 		}
 	}
 	return next, by, reasons, nil
+}
+
+// failureItems records each candidate's unfixed reason when validation fails:
+// attempted findings carry the validation failure, while findings the model
+// left untouched keep their own unedited reason.
+func failureItems(cands []Candidate, reasons, by map[string]string, failure string) []Item {
+	out := make([]Item, 0, len(cands))
+	for _, c := range cands {
+		key := c.key()
+		if _, edited := by[key]; edited {
+			out = append(out, Item{Candidate: c, Reason: failure})
+			continue
+		}
+		why := reasons[key]
+		if why == "" {
+			why = "the model produced no change for it"
+		}
+		out = append(out, Item{Candidate: c, Reason: why})
+	}
+	return out
 }
 
 // withReasons is the candidates the model did not fix, with why.
