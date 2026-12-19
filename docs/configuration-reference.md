@@ -1740,7 +1740,7 @@ Output is dollars per million completion tokens, on the same terms.
 ### `review.budget.scope`
 
 string, default `run`.
-Scope says what the ceiling covers. One of: run, pull_request.
+Scope says what the ceiling covers (each invocation independently, or cumulative across pushes via the sticky summary's budget-spent marker). One of: run, pull_request.
 
 ### `review.concurrency`
 
@@ -2111,6 +2111,16 @@ Verify turns on a pass that checks each model finding against the repository wit
 
 integer, default `0`.
 Votes reviews each batch of files this many times at once and keeps the findings a majority of the runs report, so a finding only one run produced is dropped before the critique and triage see it. Zero and one review once.
+
+### `review.walkthrough.diagram`
+
+boolean, default `false`.
+Diagram appends a Mermaid flowchart grouping changed directories and files when two or more files changed.
+
+### `review.walkthrough.enabled`
+
+boolean, default `false`.
+Enabled appends a collapsed file-by-file change summary table to the review summary.
 
 ### `review.whole_pull_request`
 

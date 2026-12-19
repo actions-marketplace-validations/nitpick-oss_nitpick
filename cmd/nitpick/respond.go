@@ -99,11 +99,11 @@ func enforceAnswerCap(ctx context.Context, gh capForge, policy *config.Config, r
 	return true, nil
 }
 
-// callsAModel is whether answering this kind spends model credit. Resolve and accept-learning
-// change the forge and nothing else, which is why a cap that bounds spend does not need to stop
-// them when it cannot be read.
+// callsAModel is whether answering this kind spends model credit. Resolve,
+// accept-learning, and issue change the forge and nothing else, which is why
+// a cap that bounds spend does not need to stop them when it cannot be read.
 func callsAModel(kind converse.Kind) bool {
-	return kind != converse.KindResolve && kind != converse.KindAcceptLearning
+	return kind != converse.KindResolve && kind != converse.KindAcceptLearning && kind != converse.KindIssue
 }
 
 func runRespond(ctx context.Context, args []string) error {
@@ -290,6 +290,9 @@ func runRespond(ctx context.Context, args []string) error {
 			return gh.CommentOnPullRequest(ctx, ref, fmt.Sprintf("@%s `%s resolve` works on an inline thread; on the conversation there is nothing to resolve.", ev.Author, mention))
 		}
 		return resolveOnRequest(ctx, gh, policy, ref, ev, log)
+
+	case converse.KindIssue:
+		return runCreateIssue(ctx, gh, ref, ev, text, mention)
 
 	case converse.KindLearn:
 		// The model client is built when a draft needs one, so a request the repository has not
