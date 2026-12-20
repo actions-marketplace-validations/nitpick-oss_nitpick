@@ -88,7 +88,7 @@ roles:
 
 | Provider | Key settings | Security notes |
 |---|---|---|
-| **Password** | `users_file` (`user:$argon2id$...:g1,g2`), `database: true` | Generate file hashes via `printf %s "$PW" \| nitpick-server -hash-password`. Enable `database: true` for admin-managed accounts, single-use invites, and password resets while keeping `users_file` as break-glass admin. Locks after 5 user / 20 IP failures in 15m (`auth.trust_forwarded_for: true` behind proxy). |
+| **Password** | `users_file` (`user:$argon2id$...:g1,g2`), `database: true` | Generate file hashes via `printf %s "$PW" \| nitpick-server -hash-password`. Enable `database: true` for admin-managed accounts, single-use invites, self-service password changes (`POST /v1/me/password`, which revokes other sessions), and password resets while keeping `users_file` as break-glass admin. When `database: true`, `public_url`, and `mail:` SMTP are configured, `/auth/forgot-password` sends non-enumerating, rate-limited 1-hour reset links. Locks after 5 user / 20 IP failures in 15m (`auth.trust_forwarded_for: true` behind proxy). |
 | **OIDC** | `issuer`, `client_id`, `client_secret_file`, `redirect_url`, `groups_claim`, `directory_claim` | Auth code + PKCE, nonce/state cookie binding. Fails closed if IdP omits groups due to overage (e.g., Entra ID). |
 | **SAML 2.0** | `idp_metadata_file`, `entity_id`, `acs_url`, `key_file`, `cert_file`, `groups_attribute`, `directory_attribute` | SP metadata at `/auth/saml/metadata`; rejects IdP-initiated responses, XML signature wrapping, and assertion replay. |
 | **OAuth 2.0** | `preset: github \| gitlab` (plus optional `base_url`), or explicit `auth_url`/`token_url`/`user_url`/`groups_url` | PKCE + HTTPS-only; immutable numeric subject (`github#<id>`); exact group matching only (no wildcards). |
@@ -344,6 +344,16 @@ helm install nitpick oci://ghcr.io/nitpick-oss/charts/nitpick-server \
 Mount database-referenced secrets via `secretsExistingSecret` (`/etc/nitpick-secrets/`)
 and SCIM hashes via `scimTokens` / `scimExistingSecret`. See [Notary Kubernetes
 options](notary.md#kubernetes) for replica and database tuning.
+
+## Outbound webhooks and notifications
+
+When `access` is enabled, administrators can configure outbound HTTPS webhook targets
+under `/admin/notifications` (`GET`/`POST`/`PUT`/`DELETE /v1/admin/notifications/targets`,
+`POST /v1/admin/notifications/targets/{id}/test`, and `GET /v1/admin/notifications/deliveries`).
+
+- **Formats**: `webhook` (structured JSON with `X-Nitpick-Event`, `X-Nitpick-Timestamp`, and optional HMAC-SHA256 `X-Nitpick-Signature-256`), `slack`, `discord`, and `teams`.
+- **Events**: `review.high_risk`, `review.incomplete`, `review.critical_vulnerability`, and `gateway.spend_cap`, optionally scoped by `repo_filter` (`owner/repo` or `owner/*`).
+- **Security**: destinations must use `https://` on public hosts; dial-time IP checks refuse loopback, private, link-local, and cloud metadata addresses, redirects are never followed, and optional signing secrets are sealed with the server's master key.
 
 ## Writing a custom component
 

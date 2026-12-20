@@ -209,3 +209,107 @@ func (o *Overlay) Entries() []Entry {
 	}
 	return slices.Clone(o.entries)
 }
+
+// NewOverlayFromEntries merges validated extra entries (such as operator-owned
+// server auto-learnings) onto base without mutating base, deduplicating by ID
+// and enforcing the same classification, sensitive-class, scope, and content
+// hash invariants as manifest entries.
+func NewOverlayFromEntries(repository, revision string, base *Overlay, extra []Entry) *Overlay {
+	if base == nil && len(extra) == 0 {
+		return nil
+	}
+	byID := make(map[string]Entry)
+	if base != nil {
+		for _, e := range base.entries {
+			byID[e.ID] = e
+		}
+		if revision == "" {
+			revision = base.Revision
+		}
+	}
+	for _, e := range extra {
+		normalized, ok := normalizeExtraEntry(e, repository)
+		if !ok {
+			continue
+		}
+		if _, exists := byID[normalized.ID]; exists {
+			continue
+		}
+		byID[normalized.ID] = normalized
+	}
+	if len(byID) == 0 {
+		return base
+	}
+	merged := make([]Entry, 0, len(byID))
+	for _, e := range byID {
+		merged = append(merged, e)
+	}
+	slices.SortFunc(merged, func(a, b Entry) int { return strings.Compare(a.ID, b.ID) })
+	raw, _ := json.Marshal(merged)
+	sum := sha256.Sum256(raw)
+	return &Overlay{
+		Revision: revision,
+		Digest:   hex.EncodeToString(sum[:]),
+		entries:  merged,
+	}
+}
+
+func normalizeExtraEntry(e Entry, repository string) (Entry, bool) {
+	if repository != "" && e.Repository != "" && e.Repository != repository {
+		return Entry{}, false
+	}
+	if strings.TrimSpace(e.ID) == "" || len(e.ID) > 128 || strings.ContainsAny(e.ID, "/\\\r\n\x00") {
+		return Entry{}, false
+	}
+	if strings.TrimSpace(e.Title) == "" || len(e.Title) > 256 || strings.ContainsRune(e.Title, '\x00') {
+		return Entry{}, false
+	}
+	if len(e.Body) > 8192 || strings.ContainsRune(e.Body, '\x00') || len(e.Rationale) > 8192 || strings.ContainsRune(e.Rationale, '\x00') {
+		return Entry{}, false
+	}
+	if !slices.Contains([]string{"convention", "false_positive", "accepted_risk", "fixed", "no_longer_relevant"}, e.Classification) {
+		return Entry{}, false
+	}
+	if len(e.Paths) == 0 {
+		e.Paths = []string{"**"}
+	}
+	if len(e.Paths) > 32 {
+		return Entry{}, false
+	}
+	for _, glob := range e.Paths {
+		if glob == "" || len(glob) > 256 || strings.HasPrefix(glob, "/") || strings.ContainsAny(glob, "\\\x00") || path.Clean(glob) != glob || strings.HasPrefix(glob, "../") || glob == ".." || !doublestar.ValidatePattern(glob) {
+			return Entry{}, false
+		}
+	}
+	if len(e.Languages) == 0 {
+		e.Languages = []string{"any"}
+	}
+	if len(e.Languages) > 16 {
+		return Entry{}, false
+	}
+	for _, language := range e.Languages {
+		if !slices.Contains([]string{"any", "go", "python", "typescript", "javascript", "rust", "shell"}, language) {
+			return Entry{}, false
+		}
+	}
+	if len(e.Classes) == 0 {
+		e.Classes = []config.Class{config.ClassCorrectness, config.ClassMaintainability}
+	}
+	normalizedClasses := make([]config.Class, 0, len(e.Classes))
+	for _, class := range e.Classes {
+		normalized, ok := class.Normalize()
+		if !ok {
+			return Entry{}, false
+		}
+		if suppresses(e.Classification) && slices.Contains(sensitiveClasses, normalized) {
+			return Entry{}, false
+		}
+		normalizedClasses = append(normalizedClasses, normalized)
+	}
+	e.Classes = normalizedClasses
+	if e.ContentHash != "" && e.ContentHash != e.Hash() {
+		return Entry{}, false
+	}
+	e.ContentHash = e.Hash()
+	return e, true
+}

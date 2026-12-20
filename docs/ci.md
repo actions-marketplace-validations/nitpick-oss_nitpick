@@ -475,6 +475,78 @@ review:
     Passing checks confirm existing tests pass, not that a fix is complete. Always read
 the generated diff before merging.
 
+## GitLab CI
+
+`nitpick review` auto-detects GitLab Merge Request pipelines via `CI_PROJECT_PATH`,
+`CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_COMMIT_SHA`, and
+`CI_API_V4_URL` (or pass `-vcs gitlab -owner group/subgroup -repo-name project -pr 42`).
+
+Provide a GitLab project or group access token with `api` scope in `NITPICK_GITLAB_TOKEN`
+(or `GITLAB_TOKEN`), plus `NITPICK_BOT_LOGIN` set to that token's bot username for
+incremental review reuse and sticky summaries:
+
+```yaml
+nitpick-review:
+  stage: test
+  image: golang:1.25
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - curl -fsSL https://nitpick.dev/install.sh | sh
+    - nitpick review -skip-draft
+```
+
+Fork merge requests (`source_project_id != target_project_id`) follow the same untrusted
+policy rules as GitHub forks: `.nitpick.yaml` is always read from the target base commit.
+
+## Bitbucket Pipelines
+
+Use `vcs.NewBitbucket` (`NITPICK_BITBUCKET_TOKEN` or `NITPICK_BITBUCKET_USERNAME` +
+`NITPICK_BITBUCKET_APP_PASSWORD`) with `BITBUCKET_WORKSPACE`, `BITBUCKET_REPO_SLUG`,
+`BITBUCKET_PR_ID`, and `BITBUCKET_COMMIT`:
+
+```yaml
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: nitpick review
+          image: golang:1.25
+          script:
+            - curl -fsSL https://nitpick.dev/install.sh | sh
+            - nitpick review -vcs bitbucket -owner "$BITBUCKET_WORKSPACE" -repo-name "$BITBUCKET_REPO_SLUG" -pr "$BITBUCKET_PR_ID"
+```
+
+## Azure Pipelines
+
+Use `vcs.NewAzureDevOps` with `SYSTEM_ACCESSTOKEN` (or `NITPICK_AZURE_DEVOPS_TOKEN`),
+`SYSTEM_TEAMFOUNDATIONCOLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_NAME`, and
+`SYSTEM_PULLREQUEST_PULLREQUESTID`:
+
+```yaml
+steps:
+  - script: |
+      curl -fsSL https://nitpick.dev/install.sh | sh
+      nitpick review -vcs azuredevops -owner "$(System.TeamProject)" -repo-name "$(Build.Repository.Name)" -pr "$(System.PullRequest.PullRequestId)"
+    displayName: nitpick review
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+```
+
+## Pre-packed analyzer container image
+
+`ghcr.io/nitpick-oss/nitpick-ci` bundles the `nitpick` CLI with pinned static analyzers (`go`, `golangci-lint`, `ruff`, `yamllint`, `pylint`, `actionlint`, `gitleaks`, `osv-scanner`, `checkmake`, `hadolint`, `shellcheck`, `cppcheck`) for `linux/amd64` and `linux/arm64`. Use it directly in GitLab CI, Bitbucket Pipelines, Buildkite, Jenkins, or CircleCI without installing toolchains on each run:
+
+```bash
+docker run --rm \
+  -v "$PWD:/workspace" \
+  -e ANTHROPIC_API_KEY \
+  -e GITHUB_TOKEN \
+  ghcr.io/nitpick-oss/nitpick-ci:<version> \
+  review -repo /workspace -owner acme -repo-name widgets -pr 42
+```
 ## Any other CI
 
 Run the CLI directly in GitLab CI, Buildkite, Jenkins, or CircleCI with `GITHUB_TOKEN`

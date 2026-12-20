@@ -135,6 +135,35 @@ pull request job. It needs a credential that can read pull requests and
 | `-repository` | Owner/repository to read. Required. |
 | `-last` | How many recently merged pull requests to read, at most 100. |
 
+### `learn sync`
+
+```sh
+nitpick learn sync -repository acme/service -signals signals.json -repo . -insights https://nitpick.example.com
+nitpick learn sync -repository acme/service -signals signals.json -dry-run
+```
+
+Evaluate merged-PR signal reports from `nitpick learn signals` and/or measured repository
+conventions from `standards` against the configured evidence floors, TTL, and per-file /
+per-repository caps, then push the resulting automatic learnings and retractions to
+`nitpick-server` (`POST /v1/insights/auto-learnings`). `security` and `data-loss` classes
+are never suppressed. Pass `-dry-run` to print the evaluated JSON payload without
+posting to `nitpick-server`.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository identity. Required. |
+| `-signals` | Path to a JSON report produced by `nitpick learn signals`. |
+| `-repo` | Local repository path to measure standards conventions from. |
+| `-insights` | Insights server base URL (or `NITPICK_INSIGHTS_URL`). |
+| `-insights-token` | Insights write token (or `NITPICK_INSIGHTS_TOKEN`). |
+| `-min-signals` | Minimum qualifying resolutions per single-file exception. |
+| `-min-people` | Minimum distinct reviewers per exception. |
+| `-min-prs` | Minimum distinct merged pull requests per exception. |
+| `-ttl-days` | Days before an automatic learning expires. |
+| `-max-per-repo` | Maximum active automatic learnings per repository. |
+| `-max-per-file` | Maximum active automatic learnings per file. |
+| `-dry-run` | Print evaluated entries and retractions as JSON without posting. |
+
 ## `review`
 
 ```sh
@@ -182,7 +211,8 @@ review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep
 | `-format` | `text` prints the review. `json` prints one object with `result`, `complete`, `failed_stages`, the published findings, each with `confidence` and `citation` when the reviewer gave them, `unresolved` when a check could not decide about it or did not run, and `unchecked` when no expert was asked because its evidence did not fit the expert's prompt (a review can be `complete` and still hold such a finding), `partial_view` when an expert confirmed it on part of that evidence, and `withheld`: the findings a later stage held back, each with that stage in `withheld_by`, its `reason`, and `revised` when an expert agreed and rated it below the publication level. These are not the Action's `withheld` output, which counts findings an earlier review already posted. The review text then goes to stderr. |
 | `-max-rounds` | Override `review.max_rounds`. Once that many complete reviews are on the pull request, the run calls no model, lists what is unresolved and exits 3. `0` lifts the limit. |
 | `-stop-at` | Override `review.stop_at`: `nit`, `info`, `warning`, `error` or `critical`; `none` turns a configured value off for this run. When nothing at or above it remains, `result` is `settled` and the exit status is 0. |
-| `-owner`, `-repo-name`, `-pr` | GitHub repository and pull request to review. |
+| `-vcs` | Forge provider for pull/merge request reviews: `auto` (default, detects GitHub Actions, GitLab CI, Bitbucket Pipelines, or Azure Pipelines), `github`, `gitlab`, `bitbucket`, or `azuredevops`. |
+| `-owner`, `-repo-name`, `-pr` | Forge repository and pull/merge request to review. |
 | `-dry-run` | Print the review instead of publishing it. |
 | `-skip-draft` | Exit without work for a draft pull request. |
 | `-allow-degraded-triage` | When only triage or the critique failed, publish the findings and apply the gate to them; `result` is `degraded` and the exit status is 0 or 1. Any other failed stage still exits 2. A model that cannot call tools fails the critique on every run: set `review.critique: false`, or use this flag. |

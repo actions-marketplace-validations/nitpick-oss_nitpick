@@ -67,6 +67,10 @@ Available under `/ui/` with URL-synced sorting, search, and filters:
 | **Findings** | Filterable cross-repo findings table by file, class, severity, and search query. |
 | **Reviews** | Per-run history showing completion state, findings, withheld drafts, and cost. |
 | **Learnings** | Latest accepted repository learnings overlay reported by each repository. |
+| **Packages** | Latest declared dependency snapshots per repository, filterable by ecosystem and search. |
+| **Vulnerabilities** | Known package advisories ranked by severity across repositories. |
+| **Rules** | Redacted effective `.nitpick.yaml` review policy summaries per repository. |
+| **Relationships** | Cross-repository dependency graph derived from reported package manifests. |
 
 ### Hotspot scoring
 
@@ -112,6 +116,16 @@ Each MCP request is statelessly authenticated. Both `nitpick mcp` and `/mcp` adv
 | `GET /v1/insights/findings` | `read` | `days`, `repo`, `path` (file or `dir/`), `class`, `min_severity`, pagination/sort |
 | `GET /v1/insights/repos` | `read` | `days`, pagination/sort |
 | `GET /v1/insights/learnings` | `read` | `days`, `repo` (returns full entry list when filtering to one repo) |
+| `GET /v1/insights/auto-learnings` | `read` | `repo`, `include_inactive` (`1` to include expired/revoked/retracted entries) |
+| `POST /v1/insights/auto-learnings` | `write` | Upsert evaluated automatic learnings and retractions from `nitpick learn sync` |
+| `POST /v1/insights/auto-learnings/{id}/revoke` | `admin` | Revoke an active automatic learning from the Hub UI or admin tooling |
+| `GET /v1/insights/packages` | `read` | `repo`, `ecosystem`, `q`, `page`, `page_size` |
+| `GET /v1/insights/vulnerabilities` | `read` | `repo`, `ecosystem`, `severity`, `q`, `page`, `page_size` |
+| `POST /v1/insights/inventory` | `write` | Replace latest package and/or vulnerability snapshot for a repository |
+| `GET /v1/insights/rules` | `read` | `repo`, `q` (redacted repository policy summaries) |
+| `POST /v1/insights/policies` | `write` | Upsert redacted `.nitpick.yaml` policy summary for a repository |
+| `GET /v1/insights/relationships` | `read` | `repo`, `q` (cross-repository dependency nodes and edges) |
+| `POST /v1/insights/relationships` | `write` | Replace outbound dependency edges for a source repository |
 | `GET /v1/insights/facets` | `read` | Active repositories and classes in the period |
 
 All list endpoints return `{ "items": [...], "total": N, "page": P, "page_size": S, "pages": K }`. Unknown query parameters or sort fields return `400`.

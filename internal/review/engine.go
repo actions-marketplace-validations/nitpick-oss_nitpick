@@ -25,6 +25,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/fence"
 	"github.com/nitpick-oss/nitpick/internal/flow"
 	indentation "github.com/nitpick-oss/nitpick/internal/indent"
+	"github.com/nitpick-oss/nitpick/internal/learnings"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
@@ -43,6 +44,11 @@ type Engine struct {
 	// FastReview marks a bounded first pass. It does not provide reusable
 	// coverage, resolve prior threads, or approve a pull request.
 	FastReview bool
+
+	// AutoLearnings fetches active operator-owned automatic learnings for a
+	// repository when review.learnings.mode is "auto". Nil leaves automatic
+	// learnings unread.
+	AutoLearnings func(ctx context.Context, repository string) ([]learnings.Entry, error)
 
 	// SkipTriage avoids the model triage pass. With FastReview the receipt
 	// names the omission; on its own it publishes untriaged findings silently.
@@ -515,6 +521,10 @@ type Report struct {
 	Execution ExecutionSummary
 	// Elapsed measures pipeline work before the result is returned.
 	Elapsed time.Duration
+	// CommentsPosted is the number of inline review comments published to a
+	// remote forge. Nil means nothing was published to a forge (local run,
+	// dry run, or failed publish), distinguishing unreported runs from 0.
+	CommentsPosted *int
 	// FastReview identifies a bounded diff-only pass. Its receipt names the
 	// omitted stages and any files that could not be reviewed.
 	FastReview bool
@@ -3117,13 +3127,28 @@ func (e *Engine) publish(ctx context.Context, ref vcs.Ref, report *Report, files
 	// log "nothing to publish" over a review that had something to say.
 	if len(review.Comments) == 0 && review.Summary == "" && review.Event == vcs.EventComment && len(review.Progress) == 0 {
 		e.log().Info("nothing to publish")
+		if publishesToForge(e.Provider.Name()) {
+			zero := 0
+			report.CommentsPosted = &zero
+		}
 		return nil
 	}
 
 	if err := e.Provider.PublishReview(ctx, ref, review); err != nil {
 		return fmt.Errorf("%w: %w", ErrPublish, err)
 	}
+	if publishesToForge(e.Provider.Name()) {
+		n := len(review.Comments)
+		report.CommentsPosted = &n
+	}
 	return nil
+}
+
+func publishesToForge(providerName string) bool {
+	if providerName == "" || providerName == "local" || providerName == "tree" {
+		return false
+	}
+	return !strings.HasSuffix(providerName, " (dry run)") && !strings.HasSuffix(providerName, " (held)")
 }
 
 // reviewPrompt builds the system prompt for the analysis pass.

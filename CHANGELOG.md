@@ -1,5 +1,42 @@
 # Changelog
 
+## [3.23.0](https://github.com/nitpick-oss/nitpick/compare/v3.22.0...v3.23.0) (2026-12-20)
+
+
+### Features
+
+* **ci:** add pre-packed multi-arch analyzer container image ([#598](https://github.com/nitpick-oss/nitpick/issues/598)) ([9f3b55b](https://github.com/nitpick-oss/nitpick/commit/9f3b55b1cc38058ae297fc667651c9cf1eac9b77))
+* **vcs:** add Bitbucket Cloud and Azure DevOps pull request providers ([#597](https://github.com/nitpick-oss/nitpick/issues/597)) ([1a7156a](https://github.com/nitpick-oss/nitpick/commit/1a7156a542597301b59d6416ff5c184240cf459d))
+* **vcs:** add GitLab REST v4 merge request provider and CI auto-detection ([#596](https://github.com/nitpick-oss/nitpick/issues/596)) ([087f3f4](https://github.com/nitpick-oss/nitpick/commit/087f3f4bdc9805b2d1ee411795a76783776025d7))
+* **vscode:** add VS Code extension for local review, security, and slop ([#599](https://github.com/nitpick-oss/nitpick/issues/599)) ([b4ded42](https://github.com/nitpick-oss/nitpick/commit/b4ded421dd8a13865564ecf862bde5b0c9a23ad2))
+
+## [3.22.0](https://github.com/nitpick-oss/nitpick/compare/v3.21.0...v3.22.0) (2026-12-20)
+
+
+### Features
+
+* **insights:** add Packages and Vulnerabilities inventory store and hub pages ([#594](https://github.com/nitpick-oss/nitpick/issues/594)) ([402c92b](https://github.com/nitpick-oss/nitpick/commit/402c92baad809be89554cbf5a0cc128500f54d14))
+* **insights:** add Rules policy summaries and cross-repo Relationships pages ([#595](https://github.com/nitpick-oss/nitpick/issues/595)) ([f8fbb9b](https://github.com/nitpick-oss/nitpick/commit/f8fbb9b2b383456ce3b451641f5bc2ef4daf5008))
+* **insights:** track comments_posted and show average comments per PR ([#593](https://github.com/nitpick-oss/nitpick/issues/593)) ([7dee1b1](https://github.com/nitpick-oss/nitpick/commit/7dee1b1e6c9882b7e6174ef8e469dc140a6b2e16))
+* **server:** add outbound webhooks, notifications, and admin UI ([#592](https://github.com/nitpick-oss/nitpick/issues/592)) ([a9b776f](https://github.com/nitpick-oss/nitpick/commit/a9b776fc466b131f87a7728ca76f7a367f465b16))
+* **server:** add self-service password change and forgot-password flow ([#591](https://github.com/nitpick-oss/nitpick/issues/591)) ([4ad2818](https://github.com/nitpick-oss/nitpick/commit/4ad2818575f39d9d2941b7ee7cfd4ac635dbe96c))
+
+## [3.21.0](https://github.com/nitpick-oss/nitpick/compare/v3.20.0...v3.21.0) (2026-12-19)
+
+
+### Features
+
+* **bundle:** extend untouched caller tracing to Rust, Java, Kotlin, Ruby, C/C++ ([#586](https://github.com/nitpick-oss/nitpick/issues/586)) ([7cc6803](https://github.com/nitpick-oss/nitpick/commit/7cc680331c2d92c4bce8747da3f95dd15becf7f3))
+* **converse:** add deterministic reply output guard and extended injection cases ([#585](https://github.com/nitpick-oss/nitpick/issues/585)) ([af91fdc](https://github.com/nitpick-oss/nitpick/commit/af91fdce68106e8d7616944fb337d011b05be160))
+* **learnings:** add operator-owned auto-learnings sync and hub revocation ([#590](https://github.com/nitpick-oss/nitpick/issues/590)) ([6897dc3](https://github.com/nitpick-oss/nitpick/commit/6897dc38dac0bf32ef94aa1460311385d4e90cd5))
+* **review:** add opt-in walkthrough diagram and issue thread command ([#587](https://github.com/nitpick-oss/nitpick/issues/587)) ([d7489e8](https://github.com/nitpick-oss/nitpick/commit/d7489e86977e349fe294ad1b924743f8dedec353))
+
+
+### Fixes
+
+* **autofix:** never retry or escalate declined findings and verify completeness ([#584](https://github.com/nitpick-oss/nitpick/issues/584)) ([31e093e](https://github.com/nitpick-oss/nitpick/commit/31e093ef949dfafaf6294c7a0bd257e4018452a4))
+* **review:** trim context, cap depth, and cache splits on batch halving ([#583](https://github.com/nitpick-oss/nitpick/issues/583)) ([687a24c](https://github.com/nitpick-oss/nitpick/commit/687a24c42fb1d23ceb468c9b9e5afa73e16a8a79))
+
 ## [3.20.0](https://github.com/nitpick-oss/nitpick/compare/v3.19.0...v3.20.0) (2026-12-19)
 
 

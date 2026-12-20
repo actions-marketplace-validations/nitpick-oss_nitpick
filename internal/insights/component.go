@@ -65,9 +65,10 @@ type Component struct {
 	// start-up. It may be nil.
 	source server.TokenSource
 	// oidc authenticates workload identity tokens (for example GitHub Actions OIDC).
-	oidc *server.OIDCAuthorizer
-	log  *slog.Logger
-	now  func() time.Time
+	oidc     *server.OIDCAuthorizer
+	log      *slog.Logger
+	now      func() time.Time
+	onReview func(context.Context, Review)
 }
 
 // Name of this component in a TokenSource, and in the configuration.
@@ -94,6 +95,12 @@ func NewComponent(store *Store, tokens []Token, log *slog.Logger) *Component {
 		log = slog.Default()
 	}
 	return &Component{store: store, tokens: tokens, log: log, now: time.Now}
+}
+
+// WithOnReview registers a callback invoked after a review is stored.
+func (c *Component) WithOnReview(fn func(context.Context, Review)) *Component {
+	c.onReview = fn
+	return c
 }
 
 // Name implements server.Component.
@@ -123,6 +130,16 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/insights/hotspots", Handler: h(c.hotspots)},
 		{Pattern: "GET /v1/insights/repos", Handler: h(c.repos)},
 		{Pattern: "GET /v1/insights/learnings", Handler: h(c.learnings)},
+		{Pattern: "GET /v1/insights/auto-learnings", Handler: h(c.listAutoLearnings)},
+		{Pattern: "POST /v1/insights/auto-learnings", Handler: h(c.syncAutoLearnings)},
+		{Pattern: "POST /v1/insights/auto-learnings/{id}/revoke", Handler: h(c.revokeAutoLearning)},
+		{Pattern: "GET /v1/insights/packages", Handler: h(c.listPackages)},
+		{Pattern: "GET /v1/insights/vulnerabilities", Handler: h(c.listVulnerabilities)},
+		{Pattern: "POST /v1/insights/inventory", Handler: h(c.syncInventory)},
+		{Pattern: "GET /v1/insights/rules", Handler: h(c.listRules)},
+		{Pattern: "POST /v1/insights/policies", Handler: h(c.syncPolicy)},
+		{Pattern: "GET /v1/insights/relationships", Handler: h(c.listRelationships)},
+		{Pattern: "POST /v1/insights/relationships", Handler: h(c.syncRelationships)},
 		{Pattern: "GET /v1/insights/facets", Handler: h(c.facets)},
 		{Pattern: "GET /v1/insights/findings", Handler: h(c.findings)},
 		{Pattern: "GET /v1/insights/mcp", Handler: h(c.mcpInfo)},
@@ -210,9 +227,16 @@ type Report struct {
 	ElapsedMS *int64       `json:"elapsed_ms,omitempty"`
 	// Scope is how many files and added lines the run read, as `-format json` prints it.
 	Scope *Scope `json:"scope,omitempty"`
+	// CommentsPosted is how many inline comments were published to a forge.
+	CommentsPosted *int `json:"comments_posted,omitempty"`
 	// Learnings is the overlay the run held, as `-format json` prints it. A report with none leaves
 	// the review's unset.
 	Learnings *Learnings `json:"learnings,omitempty"`
+	// Packages and Vulnerabilities are optional dependency/advisory snapshots reported alongside a review.
+	Packages        []Package       `json:"packages,omitempty"`
+	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
+	// Policy is an optional redacted effective policy summary reported alongside a review.
+	Policy *RepoPolicy `json:"policy,omitempty"`
 }
 
 // postedLearnings is the overlay the run reported, or nil when it reported none. A run with the
@@ -283,7 +307,7 @@ func (s Submission) Review(source string) Review {
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
 		Result: s.Report.Result, Complete: s.Report.Complete, Incomplete: s.Report.IncompleteReasons, Findings: s.Report.Findings,
 		Withheld: len(entries), WithheldFindings: listed, Source: source,
-		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope, Learnings: s.Report.postedLearnings(),
+		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope, CommentsPosted: s.Report.CommentsPosted, Learnings: s.Report.postedLearnings(),
 	}
 }
 
@@ -307,7 +331,7 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body is not a review: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	kept, err := c.store.Add(r.Context(), sub.Review(who.Name))
+	kept, created, err := c.store.add(r.Context(), sub.Review(who.Name))
 	switch {
 	case errors.Is(err, ErrInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -317,7 +341,36 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the review could not be kept", http.StatusInternalServerError)
 		return
 	}
+	if created && c.onReview != nil {
+		c.onReview(r.Context(), kept)
+	}
+	c.recordReviewTelemetry(r.Context(), "review", kept, sub.Report)
 	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})
+}
+
+func (c *Component) recordReviewTelemetry(ctx context.Context, source string, kept Review, rep Report) {
+	if rep.Packages != nil || rep.Vulnerabilities != nil {
+		if _, _, err := c.store.ReplaceRepoInventory(
+			ctx, kept.Repo, kept.ID,
+			rep.Packages, rep.Packages != nil,
+			rep.Vulnerabilities, rep.Vulnerabilities != nil,
+			kept.At,
+		); err != nil {
+			c.log.Warn("insights: update inventory from "+source, "repo", kept.Repo, "error", err)
+		} else if rep.Packages != nil {
+			if _, relErr := c.store.DeriveAndStoreRelationships(ctx, kept.Repo, rep.Packages, kept.At); relErr != nil {
+				c.log.Warn("insights: derive relationships from "+source, "repo", kept.Repo, "error", relErr)
+			}
+		}
+	}
+	if rep.Policy != nil {
+		pol := *rep.Policy
+		pol.Repo = kept.Repo
+		pol.ReviewID = kept.ID
+		if _, err := c.store.UpsertRepoPolicy(ctx, pol, kept.At); err != nil {
+			c.log.Warn("insights: update policy from "+source, "repo", kept.Repo, "error", err)
+		}
+	}
 }
 
 // parseQuery reads the window and repo every read route takes.

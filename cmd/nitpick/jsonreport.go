@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/nitpick-oss/nitpick/internal/insights"
 	"github.com/nitpick-oss/nitpick/internal/review"
 )
 
@@ -32,7 +33,10 @@ type jsonReport struct {
 	ElapsedMS *int64 `json:"elapsed_ms,omitempty"`
 	// Scope is how many files and added lines the run read. It is absent when the run never got as
 	// far as narrowing the change, and a run that read nothing prints a scope of zero.
-	Scope                *review.Scope           `json:"scope,omitempty"`
+	Scope *review.Scope `json:"scope,omitempty"`
+	// CommentsPosted is how many inline comments were published to a forge.
+	// Absent when the run did not publish to a forge (local or dry run).
+	CommentsPosted       *int                    `json:"comments_posted,omitempty"`
 	Learnings            review.LearningsStatus  `json:"learnings"`
 	Execution            review.ExecutionSummary `json:"execution"`
 	ReusedAnalyzerStages int                     `json:"reused_analyzer_stages,omitempty"`
@@ -40,9 +44,12 @@ type jsonReport struct {
 	// configured and when no batch ran, because a review with nothing to ask a
 	// model has no record to keep. A clean replay has a mode, so it is not
 	// mistaken for either.
-	Notary     review.NotaryStatus `json:"notary"`
-	Unofficial bool                `json:"unofficial,omitempty"`
-	MergeRisk  *review.MergeRisk   `json:"merge_risk,omitempty"`
+	Notary          review.NotaryStatus       `json:"notary"`
+	Unofficial      bool                      `json:"unofficial,omitempty"`
+	MergeRisk       *review.MergeRisk         `json:"merge_risk,omitempty"`
+	Packages        *[]insights.Package       `json:"packages,omitempty"`
+	Vulnerabilities *[]insights.Vulnerability `json:"vulnerabilities,omitempty"`
+	Policy          *insights.RepoPolicy      `json:"policy,omitempty"`
 }
 
 // jsonFinding is one published finding.
@@ -121,12 +128,12 @@ func incompleteCauses(result actionResult, report *review.Report) []review.Incom
 	return causes
 }
 
-// writeJSONReport prints a finished review as one JSON object.
-func writeJSONReport(w io.Writer, result actionResult, report *review.Report) error {
+func buildJSONReport(result actionResult, report *review.Report) jsonReport {
 	out := jsonReport{Result: string(result), FailedStages: []string{}, IncompleteReasons: []review.IncompleteCause{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
 		out.Scope = report.Scope
+		out.CommentsPosted = report.CommentsPosted
 		// A report returned before the pipeline started has no duration, and its zero is not one.
 		if report.Elapsed > 0 {
 			ms := report.Elapsed.Milliseconds()
@@ -156,6 +163,12 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 	if !out.Complete {
 		out.IncompleteReasons = incompleteCauses(result, report)
 	}
+	return out
+}
+
+// writeJSONReport prints a finished review as one JSON object.
+func writeJSONReport(w io.Writer, result actionResult, report *review.Report) error {
+	out := buildJSONReport(result, report)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(out); err != nil {

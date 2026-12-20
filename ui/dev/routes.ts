@@ -275,6 +275,17 @@ export function createMock(now = Date.now()) {
         const rows = inRepo(hasText(f.learningRows, q), q).map((r) => (one ? r : { ...r, entries: undefined }))
         return ok(paged(ordered(rows, q), q))
       }
+      if (p === '/v1/insights/auto-learnings') {
+        return ok({ items: [] })
+      }
+      if (p === '/v1/insights/packages') {
+        return ok({ items: [], total: 0, page: 1, page_size: 25, pages: 1, ecosystems: [], repos: [] })
+      }
+      if (p === '/v1/insights/vulnerabilities') {
+        return ok({ items: [], total: 0, page: 1, page_size: 25, pages: 1, by_severity: {}, repos: [] })
+      }
+      if (p === '/v1/insights/rules') return ok({ items: [] })
+      if (p === '/v1/insights/relationships') return ok({ nodes: [], edges: [] })
       if (p === '/v1/insights/mcp') {
         return ok({
           endpoint: '/mcp',
@@ -376,6 +387,15 @@ export function createMock(now = Date.now()) {
       if (p === '/v1/admin/invites') return ok({ invites })
       if (p === '/v1/admin/tokens') return ok({ tokens })
       if (p === '/v1/admin/settings') return ok({ settings: f.settings, unknown_stored: [] })
+      if (p === '/v1/admin/notifications/targets') {
+        return ok({
+          targets: [],
+          formats: ['webhook', 'slack', 'discord', 'teams'],
+          events: ['review.high_risk', 'review.incomplete', 'review.critical_vulnerability', 'gateway.spend_cap'],
+          has_sealer: true,
+        })
+      }
+      if (p === '/v1/admin/notifications/deliveries') return ok({ deliveries: [] })
       if (p === '/v1/admin/system') {
         return ok({
           version: '3.7.0', commit: '9de9f72c1a4b8e7d6f5a4b3c2d1e0f9a8b7c6d5e', go_version: 'go1.27.0', platform: 'linux/amd64', stamped: true,
@@ -615,6 +635,16 @@ export function createMock(now = Date.now()) {
       }
     }
 
+    if (method === 'POST' && /^\/v1\/insights\/auto-learnings\/[^/]+\/revoke$/.test(p)) {
+      return ok({ status: 'revoked' })
+    }
+    if (method === 'POST' && p === '/v1/me/password') {
+      const b = (body ?? {}) as { current_password?: string; new_password?: string }
+      if (!b.current_password || !b.new_password || b.new_password.length < 12) {
+        return bad('current password and a new password of at least 12 characters are required')
+      }
+      return ok({ status: 'ok', csrf: 'mock-csrf-rotated' })
+    }
     if (method === 'POST' && p === '/v1/device/decision') {
       const b = (body ?? {}) as { user_code?: string; approve?: boolean }
       if ((b.user_code ?? '').toUpperCase() !== MOCK_DEVICE_CODE) return { status: 404, body: { error: 'unknown_code' } }
@@ -624,6 +654,18 @@ export function createMock(now = Date.now()) {
     }
 
     // One binding for each role the request names, as the real route makes them.
+    if (method === 'POST' && p === '/v1/admin/notifications/targets') {
+      return { status: 201, body: { target: { id: 1, name: 'mock', format: 'webhook', url: 'https://hooks.example.com', events: ['review.high_risk'], repo_filter: '', enabled: true, secret_set: false, created_by: 'Jordan', created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString() } } }
+    }
+    if (method === 'PUT' && /^\/v1\/admin\/notifications\/targets\/[^/]+$/.test(p)) {
+      return ok({ target: { id: 1, enabled: true } })
+    }
+    if (method === 'DELETE' && /^\/v1\/admin\/notifications\/targets\/[^/]+$/.test(p)) {
+      return { status: 204, body: undefined }
+    }
+    if (method === 'POST' && /^\/v1\/admin\/notifications\/targets\/[^/]+\/test$/.test(p)) {
+      return ok({ delivery: { id: 1, target_id: 1, target_name: 'mock', event: 'notification.test', status_code: 200, ok: true, duration_ms: 12, delivered_at: new Date(now).toISOString() } })
+    }
     if (method === 'POST' && p === '/v1/admin/bindings') {
       const b = (body ?? {}) as { provider?: string; kind?: Binding['kind']; selector?: string; roles?: string[]; deny?: boolean }
       for (const role of b.roles ?? []) {

@@ -255,6 +255,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 				if err != nil {
 					return nil, SubmittedOutput{}, err
 				}
+				c.recordReviewTelemetry(ctx, "mcp review", kept, in.Report)
 				return nil, SubmittedOutput{ID: kept.ID, Findings: len(kept.Findings), Truncated: kept.Truncated}, nil
 			})
 	}

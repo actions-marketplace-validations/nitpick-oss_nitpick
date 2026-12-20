@@ -107,6 +107,32 @@ export type LearningsRow = {
   entries?: LearningEntry[]
 }
 
+export type AutoLearningProvenance = {
+  signals?: number
+  people?: number
+  pull_requests?: number
+  conforming?: number
+  total?: number
+  probe_id?: string
+}
+
+export type AutoLearning = {
+  id: string
+  repo: string
+  kind: 'exception' | 'convention' | string
+  path?: string
+  class?: string
+  title: string
+  guidance: string
+  provenance: AutoLearningProvenance
+  created_at: string
+  expires_at: string
+  revoked_at?: string
+  revoked_by?: string
+  retract_reason?: string
+  status: 'active' | 'expired' | 'revoked' | string
+}
+
 export type Hotspot = {
   repo: string
   path: string
@@ -155,6 +181,9 @@ export type Usage = {
   scope_reviews?: number
   files?: number
   lines?: number
+  /** How many reviews reported published comment counts, and the total comments posted. Absent from an older server. */
+  comment_reviews?: number
+  comments_posted?: number
 }
 
 export type Overview = {

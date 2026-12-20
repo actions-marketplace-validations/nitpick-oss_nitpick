@@ -114,6 +114,8 @@ type Review struct {
 	DurationMS *int64 `json:"duration_ms,omitempty"`
 	// Scope is how many files and added lines the run read, and is nil on the same terms.
 	Scope *Scope `json:"scope,omitempty"`
+	// CommentsPosted is how many inline comments were published to a forge, nil when unreported.
+	CommentsPosted *int `json:"comments_posted,omitempty"`
 	// Learnings is nil when the run reported no overlay, which differs from an overlay of no entries.
 	Learnings *Learnings `json:"learnings,omitempty"`
 	// Truncated is how many findings past MaxFindings were dropped.
@@ -259,7 +261,9 @@ type storedWithheld struct {
 func (storedWithheld) TableName() string { return "insights_withheld" }
 
 // Models are the tables the insights component keeps, for the migration.
-func Models() []any { return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}} }
+func Models() []any {
+	return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}, &storedAutoLearning{}, &storedRepoPackage{}, &storedRepoVulnerability{}, &storedRepoPolicy{}, &storedRepoRelationship{}}
+}
 
 // Store holds reviews in a SQL database that any number of servers may write.
 type Store struct{ db *database.DB }
@@ -271,22 +275,27 @@ func NewStore(db *database.DB) *Store { return &Store{db: db} }
 // twice is kept once, by any server: a CI job that retries must not double a
 // repo's findings, and which replica it reached must not matter.
 func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
+	kept, _, err := s.add(ctx, r)
+	return kept, err
+}
+
+func (s *Store) add(ctx context.Context, r Review) (Review, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return Review{}, err
+		return Review{}, false, err
 	}
 	r, err := clean(r)
 	if err != nil {
-		return Review{}, err
+		return Review{}, false, err
 	}
 	withheld := r.WithheldFindings
 	r.WithheldFindings = nil
 	body, err := json.Marshal(r)
 	if err != nil {
-		return Review{}, fmt.Errorf("encode the review: %w", err)
+		return Review{}, false, fmt.Errorf("encode the review: %w", err)
 	}
 	rows, err := withheldRows(r.ID, withheld)
 	if err != nil {
-		return Review{}, err
+		return Review{}, false, err
 	}
 	row := storedReview{ID: r.ID, Repo: r.Repo, At: r.At, Complete: r.Complete, Body: body}
 	findings := findingRows(r.ID, r.Findings)
@@ -315,19 +324,19 @@ func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
 		return tx.CreateInBatches(rows, withheldBatch).Error
 	})
 	if err != nil {
-		return Review{}, fmt.Errorf("store the review: %w", err)
+		return Review{}, false, fmt.Errorf("store the review: %w", err)
 	}
 	if !created {
 		kept, ok, err := s.Review(ctx, r.ID)
 		if err != nil {
-			return Review{}, err
+			return Review{}, false, err
 		}
 		if !ok {
-			return Review{}, errors.New("store the review: a duplicate was reported and none was found")
+			return Review{}, false, errors.New("store the review: a duplicate was reported and none was found")
 		}
-		return kept, nil
+		return kept, false, nil
 	}
-	return r, nil
+	return r, true, nil
 }
 
 // withheldBatch is how many rows one insert carries. Both engines cap a statement's
@@ -504,8 +513,8 @@ func clean(r Review) (Review, error) {
 	r.Findings = out
 	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
 	r.Incomplete = cleanIncomplete(r.Incomplete, r.Complete)
-	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) {
-		return Review{}, invalid("tokens, duration_ms and scope must not be negative")
+	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) || (r.CommentsPosted != nil && *r.CommentsPosted < 0) {
+		return Review{}, invalid("tokens, duration_ms, scope and comments_posted must not be negative")
 	}
 	learnings, err := cleanLearnings(r.Learnings)
 	if err != nil {
@@ -626,7 +635,7 @@ func digest(r Review) string {
 	// differently, or comes from a client that now sends reasons, is the same review.
 	// Usage differs between two runs of one review, and a retry that took a second longer must not
 	// be stored twice.
-	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope, c.Learnings = "", "", nil, nil, nil, nil, nil
+	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope, c.CommentsPosted, c.Learnings = "", "", nil, nil, nil, nil, nil, nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

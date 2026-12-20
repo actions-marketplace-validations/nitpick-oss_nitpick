@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -49,11 +49,12 @@ type reviewFlags struct {
 	insights            insightsFlags
 	gateway             gatewayFlags
 
-	// Pull request selection. When unset, these are read from the GitHub
-	// Actions environment.
-	owner    string
-	repoName string
-	pr       int
+	// Pull request selection. When unset, these are read from the CI
+	// environment (GitHub Actions or GitLab CI).
+	vcsProvider string
+	owner       string
+	repoName    string
+	pr          int
 }
 
 // scopedReview runs a review under a command's scope. It is a variable so a
@@ -205,9 +206,10 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	fs.StringVar(&f.failOn, "fail-on", "", "override review.fail_on (nit, info, warning, error, critical, none)")
 	fs.IntVar(&f.maxRounds, "max-rounds", -1, "override review.max_rounds: stop calling a model once this many complete reviews are on the pull request (0 is no limit)")
 	fs.StringVar(&f.stopAt, "stop-at", "", "override review.stop_at: report the series settled when nothing at or above this severity remains")
-	fs.StringVar(&f.owner, "owner", "", "GitHub repository owner")
-	fs.StringVar(&f.repoName, "repo-name", "", "GitHub repository name")
-	fs.IntVar(&f.pr, "pr", 0, "pull request number to review and comment on")
+	fs.StringVar(&f.vcsProvider, "vcs", "auto", "forge provider: auto, github, gitlab, bitbucket, or azuredevops")
+	fs.StringVar(&f.owner, "owner", "", "repository owner or namespace")
+	fs.StringVar(&f.repoName, "repo-name", "", "repository name")
+	fs.IntVar(&f.pr, "pr", 0, "pull/merge request number to review and comment on")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "print the review instead of publishing it")
 	fs.BoolVar(&f.skipDraft, "skip-draft", false, "do nothing when the pull request is a draft")
 	fs.BoolVar(&f.allowDegradedTriage, "allow-degraded-triage", false, "publish and gate on the findings when only triage or the critique failed, reporting result=degraded instead of exiting 2")
@@ -477,7 +479,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		printRoundLimit(report)
 		actions.setOutputs(resultLimit, report)
 		actions.writeSummary(resultLimit, report, nil, ref, roundLimitNote(report.Rounds))
-		reportInsights(ctx, &f.insights, log, resultLimit, report, ref, startedAt)
+		reportInsights(ctx, &f.insights, cfg, repo, log, resultLimit, report, ref, startedAt)
 		if f.format == "json" {
 			if werr := writeJSONReport(os.Stdout, resultLimit, report); werr != nil {
 				return errors.Join(errRoundLimit, werr)
@@ -486,7 +488,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		return errRoundLimit
 	default:
 		actions.setOutputs(resultError, report)
-		reportInsights(ctx, &f.insights, log, resultError, report, ref, startedAt)
+		reportInsights(ctx, &f.insights, cfg, repo, log, resultError, report, ref, startedAt)
 		if f.format == "json" {
 			if werr := writeJSONReport(os.Stdout, resultError, report); werr != nil {
 				return errors.Join(err, werr)
@@ -512,7 +514,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	rendered := review.Render(report, report.Files, cfg)
 	actions.setOutputs(result, report)
 	actions.writeSummary(result, report, &rendered, ref, note)
-	reportInsights(ctx, &f.insights, log, result, report, ref, startedAt)
+	reportInsights(ctx, &f.insights, cfg, repo, log, result, report, ref, startedAt)
 	if f.format == "json" {
 		if err := writeJSONReport(os.Stdout, result, report); err != nil {
 			return err
@@ -527,16 +529,18 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 // warning: a data point that did not arrive must not fail a build that passed.
 // A review with no report, which is one that failed before it began, has nothing
 // to send.
-func reportInsights(ctx context.Context, f *insightsFlags, log *slog.Logger, result actionResult, report *review.Report, ref vcs.Ref, at time.Time) {
+func reportInsights(ctx context.Context, f *insightsFlags, cfg *config.Config, repoDir string, log *slog.Logger, result actionResult, report *review.Report, ref vcs.Ref, at time.Time) {
 	if f.url == "" || report == nil {
 		return
 	}
-	var buf bytes.Buffer
-	if err := writeJSONReport(&buf, result, report); err != nil {
+	out := buildJSONReport(result, report)
+	enrichInsightsReport(&out, cfg, repoDir, report, log)
+	encoded, err := json.Marshal(out)
+	if err != nil {
 		log.Warn("could not encode the report for the insights server", "error", err)
 		return
 	}
-	if err := f.post(ctx, buf.Bytes(), ref, at); err != nil {
+	if err := f.post(ctx, encoded, ref, at); err != nil {
 		log.Warn("could not report to the insights server", "error", err)
 		return
 	}
@@ -619,6 +623,9 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 		return nil, err
 	}
 	engine.Tracer = tracer
+	if f.insights.url != "" {
+		engine.AutoLearnings = f.insights.fetchAutoLearnings
+	}
 	var usage engineeringUsage
 	buildModels := engine.Models
 	engine.Models = func(policy *config.Config) (*llm.Roles, error) {
@@ -835,7 +842,7 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 	local := vcs.NewLocal(repo, textOut(f))
 	localRef := vcs.Ref{Base: f.base, Head: f.head}
 
-	ref, wantsPR, err := resolvePullRequest(f)
+	ref, detectedForge, wantsPR, err := resolvePullRequest(f)
 	if err != nil {
 		return nil, vcs.Ref{}, err
 	}
@@ -845,11 +852,11 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 	// review of the wrong code.
 	if f.dryRun {
 		if wantsPR {
-			gh, err := githubProvider(repo)
+			p, err := remoteProvider(repo, f.vcsProvider, detectedForge)
 			if err != nil {
 				return nil, vcs.Ref{}, err
 			}
-			return &dryRunProvider{source: gh, out: textOut(f)}, ref, nil
+			return &dryRunProvider{source: p, out: textOut(f)}, ref, nil
 		}
 		return local, localRef, nil
 	}
@@ -858,11 +865,76 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 		return local, localRef, nil
 	}
 
-	gh, err := githubProvider(repo)
+	p, err := remoteProvider(repo, f.vcsProvider, detectedForge)
 	if err != nil {
 		return nil, vcs.Ref{}, err
 	}
-	return gh, ref, nil
+	return p, ref, nil
+}
+
+func remoteProvider(repo, kind, detectedForge string) (vcs.Provider, error) {
+	selected := strings.ToLower(strings.TrimSpace(kind))
+	if selected == "" || selected == "auto" {
+		switch {
+		case detectedForge != "":
+			selected = detectedForge
+		case os.Getenv("GITLAB_CI") == "true" && os.Getenv("GITHUB_ACTIONS") != "true":
+			selected = "gitlab"
+		case os.Getenv("BITBUCKET_BUILD_NUMBER") != "" && os.Getenv("GITHUB_ACTIONS") != "true":
+			selected = "bitbucket"
+		case os.Getenv("TF_BUILD") == "True" && os.Getenv("GITHUB_ACTIONS") != "true":
+			selected = "azuredevops"
+		default:
+			selected = "github"
+		}
+	}
+	switch selected {
+	case "github":
+		return githubProvider(repo)
+	case "gitlab":
+		return gitlabProvider()
+	case "bitbucket":
+		return bitbucketProvider()
+	case "azuredevops":
+		return azureDevOpsProvider()
+	default:
+		return nil, fmt.Errorf("unknown -vcs provider %q (want auto, github, gitlab, bitbucket, or azuredevops)", kind)
+	}
+}
+
+func gitlabProvider() (*vcs.GitLab, error) {
+	return vcs.NewGitLab(vcs.GitLabOptions{
+		Token:    firstNonEmpty(os.Getenv("NITPICK_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN")),
+		BaseURL:  firstNonEmpty(os.Getenv("GITLAB_API_URL"), os.Getenv("CI_API_V4_URL")),
+		BotLogin: os.Getenv("NITPICK_BOT_LOGIN"),
+	})
+}
+
+func bitbucketProvider() (*vcs.Bitbucket, error) {
+	return vcs.NewBitbucket(vcs.BitbucketOptions{
+		Token:       os.Getenv("NITPICK_BITBUCKET_TOKEN"),
+		Username:    os.Getenv("NITPICK_BITBUCKET_USERNAME"),
+		AppPassword: os.Getenv("NITPICK_BITBUCKET_APP_PASSWORD"),
+		BaseURL:     os.Getenv("NITPICK_BITBUCKET_API_URL"),
+	})
+}
+
+func azureDevOpsProvider() (*vcs.AzureDevOps, error) {
+	pat := os.Getenv("NITPICK_AZURE_DEVOPS_TOKEN")
+	oauth := os.Getenv("SYSTEM_ACCESSTOKEN")
+	tok := pat
+	bearer := false
+	if strings.TrimSpace(tok) == "" && strings.TrimSpace(oauth) != "" {
+		tok = oauth
+		bearer = true
+	}
+	return vcs.NewAzureDevOps(vcs.AzureDevOpsOptions{
+		Token:      tok,
+		Bearer:     bearer,
+		BaseURL:    firstNonEmpty(os.Getenv("NITPICK_AZURE_DEVOPS_URL"), os.Getenv("SYSTEM_TEAMFOUNDATIONCOLLECTIONURI")),
+		Project:    firstNonEmpty(os.Getenv("NITPICK_AZURE_DEVOPS_PROJECT"), os.Getenv("SYSTEM_TEAMPROJECT")),
+		ReviewerID: os.Getenv("NITPICK_AZURE_DEVOPS_REVIEWER_ID"),
+	})
 }
 
 // githubProvider builds the GitHub provider from the environment. App
@@ -972,17 +1044,70 @@ func (d *dryRunProvider) PublishReview(_ context.Context, ref vcs.Ref, review vc
 // a local review: `-pr 42` that quietly reviews the working tree instead is
 // worse than a failure, because the output looks like a real review of the
 // wrong thing.
-func resolvePullRequest(f *reviewFlags) (vcs.Ref, bool, error) {
+func resolvePullRequest(f *reviewFlags) (vcs.Ref, string, bool, error) {
+	explicit := strings.ToLower(strings.TrimSpace(f.vcsProvider))
 	if f.pr > 0 && f.owner != "" && f.repoName != "" {
-		return vcs.Ref{Owner: f.owner, Repo: f.repoName, Number: f.pr}, true, nil
+		forge := ""
+		if explicit != "" && explicit != "auto" {
+			forge = explicit
+		}
+		return vcs.Ref{Owner: f.owner, Repo: f.repoName, Number: f.pr}, forge, true, nil
 	}
 
-	env, ok := vcs.RefFromEnv(nil)
-	if ok {
-		if f.pr > 0 {
-			env.Number = f.pr
+	switch explicit {
+	case "gitlab":
+		if env, ok := vcs.GitLabRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "gitlab", true, nil
 		}
-		return env, true, nil
+	case "bitbucket":
+		if env, ok := vcs.BitbucketRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "bitbucket", true, nil
+		}
+	case "azuredevops":
+		if env, ok := vcs.AzureDevOpsRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "azuredevops", true, nil
+		}
+	case "github":
+		if env, ok := vcs.RefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "github", true, nil
+		}
+	default:
+		if env, ok := vcs.RefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "github", true, nil
+		}
+		if env, ok := vcs.GitLabRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "gitlab", true, nil
+		}
+		if env, ok := vcs.BitbucketRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "bitbucket", true, nil
+		}
+		if env, ok := vcs.AzureDevOpsRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "azuredevops", true, nil
+		}
 	}
 
 	// Nothing in the environment; decide whether the user asked for a pull
@@ -998,11 +1123,11 @@ func resolvePullRequest(f *reviewFlags) (vcs.Ref, bool, error) {
 		if f.pr <= 0 {
 			missing = append(missing, "-pr")
 		}
-		return vcs.Ref{}, false, fmt.Errorf(
-			"reviewing a pull request needs %s (or run inside GitHub Actions)", strings.Join(missing, ", "))
+		return vcs.Ref{}, "", false, fmt.Errorf(
+			"reviewing a pull request needs %s (or run inside a supported CI pipeline)", strings.Join(missing, ", "))
 	}
 
-	return vcs.Ref{}, false, nil
+	return vcs.Ref{}, "", false, nil
 }
 
 // firstNonEmpty returns the first non-empty string.

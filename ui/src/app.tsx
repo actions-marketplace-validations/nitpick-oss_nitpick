@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 // reaches the browser only with the pages that draw charts.
 const AdminAccess = lazy(() => import('@/pages/admin/access'))
 const AdminAudit = lazy(() => import('@/pages/admin/audit'))
+const AdminNotifications = lazy(() => import('@/pages/admin/notifications'))
 const AdminSettings = lazy(() => import('@/pages/admin/settings'))
 const AdminSystem = lazy(() => import('@/pages/admin/system'))
 const AdminTokens = lazy(() => import('@/pages/admin/tokens'))
@@ -30,6 +31,10 @@ const RecordDetail = lazy(() => import('@/pages/record-detail'))
 const Records = lazy(() => import('@/pages/records'))
 const Repositories = lazy(() => import('@/pages/repos'))
 const Learnings = lazy(() => import('@/pages/learnings'))
+const Packages = lazy(() => import('@/pages/packages'))
+const Vulnerabilities = lazy(() => import('@/pages/vulnerabilities'))
+const Rules = lazy(() => import('@/pages/rules'))
+const Relationships = lazy(() => import('@/pages/relationships'))
 const InsightsMCP = lazy(() => import('@/pages/mcp'))
 const ReviewDetail = lazy(() => import('@/pages/review-detail'))
 const Reviews = lazy(() => import('@/pages/reviews'))
@@ -84,6 +89,10 @@ export function App() {
                     <Route path="insights/reviews/:id" element={<ReviewDetail />} />
                     <Route path="insights/repos" element={<Repositories />} />
                     <Route path="insights/learnings" element={<Learnings />} />
+                    <Route path="insights/packages" element={<Packages />} />
+                    <Route path="insights/vulnerabilities" element={<Vulnerabilities />} />
+                    <Route path="insights/rules" element={<Rules />} />
+                    <Route path="insights/relationships" element={<Relationships />} />
                     <Route path="insights/mcp" element={<InsightsMCP />} />
                   </>
                 )}
@@ -94,6 +103,7 @@ export function App() {
                     <Route path="admin/users" element={<AdminUsers />} />
                     <Route path="admin/tokens" element={<AdminTokens />} />
                     <Route path="admin/audit" element={<AdminAudit />} />
+                    <Route path="admin/notifications" element={<AdminNotifications />} />
                     <Route path="admin/settings" element={<AdminSettings />} />
                     <Route path="admin/system" element={<AdminSystem />} />
                   </>
