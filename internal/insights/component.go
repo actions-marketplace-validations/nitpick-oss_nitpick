@@ -65,9 +65,10 @@ type Component struct {
 	// start-up. It may be nil.
 	source server.TokenSource
 	// oidc authenticates workload identity tokens (for example GitHub Actions OIDC).
-	oidc *server.OIDCAuthorizer
-	log  *slog.Logger
-	now  func() time.Time
+	oidc     *server.OIDCAuthorizer
+	log      *slog.Logger
+	now      func() time.Time
+	onReview func(context.Context, Review)
 }
 
 // Name of this component in a TokenSource, and in the configuration.
@@ -94,6 +95,12 @@ func NewComponent(store *Store, tokens []Token, log *slog.Logger) *Component {
 		log = slog.Default()
 	}
 	return &Component{store: store, tokens: tokens, log: log, now: time.Now}
+}
+
+// WithOnReview registers a callback invoked after a review is stored.
+func (c *Component) WithOnReview(fn func(context.Context, Review)) *Component {
+	c.onReview = fn
+	return c
 }
 
 // Name implements server.Component.
@@ -310,7 +317,7 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body is not a review: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	kept, err := c.store.Add(r.Context(), sub.Review(who.Name))
+	kept, created, err := c.store.add(r.Context(), sub.Review(who.Name))
 	switch {
 	case errors.Is(err, ErrInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -319,6 +326,9 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		c.log.Error("insights: keep a review", "error", err)
 		http.Error(w, "the review could not be kept", http.StatusInternalServerError)
 		return
+	}
+	if created && c.onReview != nil {
+		c.onReview(r.Context(), kept)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})
 }
