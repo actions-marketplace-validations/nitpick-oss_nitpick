@@ -71,3 +71,39 @@ func TestRelationshipsDeriveAndHTTPRoutesEnforceRoles(t *testing.T) {
 		t.Fatalf("relationships view = %+v, err=%v", view, err)
 	}
 }
+
+func TestReviewIngestionPopulatesPackagesPolicyAndDerivedRelationships(t *testing.T) {
+	ts, _ := newHub(t)
+
+	sdkSub := `{"repo":"acme/sdk","ref":"main","commit":"1111111","at":"2026-12-19T12:00:00Z","report":{"result":"clean","complete":true,"findings":[]}}`
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/reviews", writeSecret, sdkSub); code != http.StatusCreated {
+		t.Fatalf("POST sdk review = %d: %s", code, body)
+	}
+
+	manualRel := `{"source_repo":"acme/api","edges":[{"target_repo":"acme/auth","kind":"service_call","ecosystem":"grpc","package":"acme.auth.v1"}]}`
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/insights/relationships", writeSecret, manualRel); code != http.StatusOK {
+		t.Fatalf("POST manual relationship = %d: %s", code, body)
+	}
+
+	apiSub := `{"repo":"acme/api","ref":"pull/9","commit":"2222222","at":"2026-12-19T12:05:00Z","report":{"result":"clean","complete":true,"findings":[],"packages":[{"ecosystem":"go","name":"github.com/acme/sdk","version":"v1.4.0","manifest_path":"go.mod","direct":true}],"policy":{"review_mode":"deep","min_severity":"warning","fail_on":"error","whole_pr":true,"analyzers":["golangci-lint"],"learnings_mode":"auto"}}}`
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/reviews", writeSecret, apiSub); code != http.StatusCreated {
+		t.Fatalf("POST api review = %d: %s", code, body)
+	}
+
+	code, body := do(t, http.MethodGet, ts.URL+"/v1/insights/relationships?repo=acme/api", readSecret, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET relationships = %d: %s", code, body)
+	}
+	var view RelationshipsView
+	if err := json.Unmarshal([]byte(body), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Edges) != 2 {
+		t.Fatalf("relationships = %+v, want manual acme/auth edge preserved beside derived acme/sdk edge", view.Edges)
+	}
+
+	code, body = do(t, http.MethodGet, ts.URL+"/v1/insights/rules?repo=acme/api", readSecret, "")
+	if code != http.StatusOK || !strings.Contains(body, `"review_mode":"deep"`) {
+		t.Fatalf("GET rules = %d: %s", code, body)
+	}
+}
