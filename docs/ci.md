@@ -501,6 +501,18 @@ nitpick-review:
 Fork merge requests (`source_project_id != target_project_id`) follow the same untrusted
 policy rules as GitHub forks: `.nitpick.yaml` is always read from the target base commit.
 
+## Pre-packed analyzer container image
+
+`ghcr.io/nitpick-oss/nitpick-ci` bundles the `nitpick` CLI with pinned static analyzers (`go`, `golangci-lint`, `ruff`, `yamllint`, `pylint`, `actionlint`, `gitleaks`, `osv-scanner`, `checkmake`, `hadolint`, `shellcheck`, `cppcheck`) for `linux/amd64` and `linux/arm64`. Use it directly in GitLab CI, Bitbucket Pipelines, Buildkite, Jenkins, or CircleCI without installing toolchains on each run:
+
+```bash
+docker run --rm \
+  -v "$PWD:/workspace" \
+  -e ANTHROPIC_API_KEY \
+  -e GITHUB_TOKEN \
+  ghcr.io/nitpick-oss/nitpick-ci:<version> \
+  review -repo /workspace -owner acme -repo-name widgets -pr 42
+```
 ## Any other CI
 
 Run the CLI directly in GitLab CI, Buildkite, Jenkins, or CircleCI with `GITHUB_TOKEN`
