@@ -257,6 +257,9 @@ func TestTheDeepDuplicateRule(t *testing.T) {
 		{"same line, two classes, unrelated titles",
 			at("a.go", 9, "resource", "File handle leaks on the error path", "x"),
 			at("a.go", 9, "security", "Path joins untrusted input", "y"), false},
+		{"same line, two classes, shared subject noun",
+			at("next-auth-options.ts", 144, "correctness", "Backup code comparison is case-sensitive", "strips hyphens without normalizing case"),
+			at("next-auth-options.ts", 144, "security", "Backup code consumption is not atomic", "concurrent requests can redeem the same code twice"), false},
 		{"same class two lines apart, similar text",
 			at("a.go", 10, "correctness", "Nil body closed", long),
 			at("a.go", 12, "correctness", "Close on failed request", long), true},
@@ -924,5 +927,218 @@ func TestParseGradesFallsBackToContentJSONWhenNoToolCalls(t *testing.T) {
 				t.Errorf("parseGrades() = (%d grades, %v), want (%d, %v)", len(got), ok, tc.wantLen, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestDeepCritiqueRequestsMissingGradesWhenSubmissionIsPartial(t *testing.T) {
+	fs := apart([]Finding{
+		finding("first", "error", 0.9),
+		finding("second", "error", 0.9),
+		finding("third", "error", 0.9),
+	})
+	partial := llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID: "c1",
+			Function: &llms.FunctionCall{
+				Name: submitGrades,
+				Arguments: mustJSONAny(t, map[string]any{
+					"grades": []map[string]any{
+						{"number": 1, "evidence": "proven", "impact": "high", "reason": "real"},
+					},
+				}),
+			},
+		}},
+	}
+	followUp := llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID: "c2",
+			Function: &llms.FunctionCall{
+				Name: submitGrades,
+				Arguments: mustJSONAny(t, map[string]any{
+					"grades": []map[string]any{
+						{"number": 2, "evidence": "proven", "impact": "high", "reason": "real too"},
+						{"number": 3, "evidence": "unsupported", "impact": "low", "reason": "false claim"},
+					},
+				}),
+			},
+		}},
+	}
+	reviewer := &deepLLM{critiqueReplies: []llms.Response{partial, followUp}}
+	e := critiqueEngine(t, reviewer)
+
+	kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil {
+		t.Fatalf("unexpected stage failure: %+v", failed)
+	}
+	if got := keptTitles(kept); !slices.Equal(got, []string{"first", "second"}) {
+		t.Errorf("kept = %v, want [first second]", got)
+	}
+	if len(withheld) != 1 || withheld[0].Finding.Title != "third" || !strings.Contains(withheld[0].Reason, "unsupported") {
+		t.Errorf("withheld = %+v, want third graded unsupported", withheld)
+	}
+	if reviewer.critiqued != 2 {
+		t.Fatalf("critique calls = %d, want 2 (initial partial + missing-grade follow-up)", reviewer.critiqued)
+	}
+	// Follow-up conversation must include the assistant tool call and matching
+	// tool acknowledgement rather than two consecutive user messages.
+	followMsgs := reviewer.critiqueMessages[1]
+	if len(followMsgs) < 4 || followMsgs[len(followMsgs)-2].Role != llms.RoleAssistant || followMsgs[len(followMsgs)-1].Role != llms.RoleTool || followMsgs[len(followMsgs)-1].ToolCallID != "c1" {
+		t.Fatalf("follow-up roles = %+v, want assistant tool call followed by tool result for c1", followMsgs)
+	}
+}
+
+func TestDeepCritiqueMissingFirstOrMiddleGradeDoesNotShiftIndices(t *testing.T) {
+	makeReply := func(id string, grades []map[string]any) llms.Response {
+		return llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID: id,
+				Function: &llms.FunctionCall{
+					Name:      submitGrades,
+					Arguments: mustJSONAny(t, map[string]any{"grades": grades}),
+				},
+			}},
+		}
+	}
+
+	t.Run("omitting comment 1 asks for 1 and keeps grades aligned", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("first", "error", 0.9),
+			finding("second", "error", 0.9),
+			finding("third", "error", 0.9),
+		})
+		partial := makeReply("c1", []map[string]any{
+			{"number": 2, "evidence": "unsupported", "impact": "low", "reason": "second is false"},
+			{"number": 3, "evidence": "proven", "impact": "high", "reason": "third is real"},
+		})
+		followUp := makeReply("c2", []map[string]any{
+			{"number": 1, "evidence": "proven", "impact": "high", "reason": "first is real"},
+		})
+		reviewer := &deepLLM{critiqueReplies: []llms.Response{partial, followUp}}
+		e := critiqueEngine(t, reviewer)
+
+		kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if !strings.Contains(reviewer.critiqueRequest, "[1]") || strings.Contains(reviewer.critiqueRequest, "[3]") {
+			t.Fatalf("follow-up prompt = %q, want omitted comment [1] only", reviewer.critiqueRequest)
+		}
+		if got := keptTitles(kept); !slices.Equal(got, []string{"first", "third"}) {
+			t.Errorf("kept = %v, want [first third]", got)
+		}
+		if len(withheld) != 1 || withheld[0].Finding.Title != "second" {
+			t.Errorf("withheld = %+v, want only second withheld", withheld)
+		}
+	})
+
+	t.Run("returning only middle comment 2 asks for 1 and 3", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("first", "error", 0.9),
+			finding("second", "error", 0.9),
+			finding("third", "error", 0.9),
+		})
+		partial := makeReply("c1", []map[string]any{
+			{"number": 2, "evidence": "proven", "impact": "high", "reason": "second is real"},
+		})
+		followUp := makeReply("c2", []map[string]any{
+			{"number": 1, "evidence": "unsupported", "impact": "low", "reason": "first is false"},
+			{"number": 3, "evidence": "unsupported", "impact": "low", "reason": "third is false"},
+		})
+		reviewer := &deepLLM{critiqueReplies: []llms.Response{partial, followUp}}
+		e := critiqueEngine(t, reviewer)
+
+		kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if !strings.Contains(reviewer.critiqueRequest, "[1], [3]") {
+			t.Fatalf("follow-up prompt = %q, want [1], [3]", reviewer.critiqueRequest)
+		}
+		if got := keptTitles(kept); !slices.Equal(got, []string{"second"}) {
+			t.Errorf("kept = %v, want [second]", got)
+		}
+		if len(withheld) != 2 {
+			t.Errorf("withheld = %d, want 2", len(withheld))
+		}
+	})
+}
+
+func TestDeepCritiqueMissingGradeFollowUpKeepsReasoningOffAfterTimeoutFallback(t *testing.T) {
+	fs := apart([]Finding{
+		finding("first", "error", 0.9),
+		finding("second", "error", 0.9),
+	})
+	partial := llms.Response{
+		Reasoning: &llms.ReasoningContent{Content: "stale reasoning trace"},
+		ToolCalls: []llms.ToolCall{{
+			ID: "c1",
+			Function: &llms.FunctionCall{
+				Name: submitGrades,
+				Arguments: mustJSONAny(t, map[string]any{
+					"grades": []map[string]any{
+						{"number": 1, "evidence": "proven", "impact": "high", "reason": "real"},
+					},
+				}),
+			},
+		}},
+	}
+	followUp := llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID: "c2",
+			Function: &llms.FunctionCall{
+				Name: submitGrades,
+				Arguments: mustJSONAny(t, map[string]any{
+					"grades": []map[string]any{
+						{"number": 2, "evidence": "proven", "impact": "high", "reason": "real too"},
+					},
+				}),
+			},
+		}},
+	}
+	reviewer := &deepLLM{
+		critiqueErrs:    []error{context.DeadlineExceeded, context.DeadlineExceeded, nil},
+		critiqueReplies: []llms.Response{{}, {}, partial, followUp},
+	}
+	e := critiqueEngine(t, reviewer)
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
+
+	kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil {
+		t.Fatalf("unexpected stage failure: %+v", failed)
+	}
+	if len(kept) != 2 {
+		t.Fatalf("kept = %d, want 2", len(kept))
+	}
+	if !slices.Equal(reviewer.critiqueOff, []bool{false, false, true, true}) {
+		t.Fatalf("critiqueOff = %v, want [false false true true] so follow-up stays reasoning-off", reviewer.critiqueOff)
+	}
+	for _, m := range reviewer.critiqueMessages[3] {
+		if m.Reasoning != nil {
+			t.Errorf("follow-up message retained reasoning after fallback: %+v", m)
+		}
+	}
+}
+
+func TestApplyGradesForKeepsStrongerEvidenceWhenHeuristicDedupMergesSameLine(t *testing.T) {
+	// Same line and class with >= 0.50 title overlap triggers post-critique
+	// heuristic dedup; the proven high-impact finding must survive over the
+	// earlier plausible low-impact finding rather than having its text replaced.
+	plausible := finding("Backup code lookup fails validation", "error", 0.95)
+	proven := finding("Backup code lookup fails atomicity", "warning", 0.85)
+	plausible.Path, plausible.Line, plausible.Class = "next-auth-options.ts", 144, "correctness"
+	proven.Path, proven.Line, proven.Class = "next-auth-options.ts", 144, "correctness"
+	plausible.deepAgents = []string{"general"}
+	proven.deepAgents = []string{"security"}
+
+	grades := []critiqueGrade{
+		{Number: 1, Evidence: "plausible", Impact: "low", Reason: "storage format not in diff"},
+		{Number: 2, Evidence: "proven", Impact: "high", Reason: "non-atomic read-modify-write"},
+	}
+	kept, withheld, _ := applyGradesFor([]Finding{plausible, proven}, grades, true)
+	if got := keptTitles(kept); !slices.Equal(got, []string{proven.Title}) {
+		t.Fatalf("kept = %v, want proven finding [%q]", got, proven.Title)
+	}
+	if len(withheld) != 1 || withheld[0].Finding.Title != plausible.Title {
+		t.Errorf("withheld = %+v, want plausible finding withheld as duplicate", withheld)
 	}
 }
