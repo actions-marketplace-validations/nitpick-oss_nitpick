@@ -260,6 +260,12 @@ func TestTheDeepDuplicateRule(t *testing.T) {
 		{"same line, two classes, shared subject noun",
 			at("next-auth-options.ts", 144, "correctness", "Backup code comparison is case-sensitive", "strips hyphens without normalizing case"),
 			at("next-auth-options.ts", 144, "security", "Backup code consumption is not atomic", "concurrent requests can redeem the same code twice"), false},
+		{"same line, two classes, high title overlap collapses duplicate",
+			at("scheduleEmailReminders.ts", 57, "correctness", "SendGrid cancel failure aborts loop and skips pending deletes", "loop throws out on first error"),
+			at("scheduleEmailReminders.ts", 57, "concurrency", "SendGrid cancel failure aborts loop skipping pending deletes", "first error exits loop before deletes"), true},
+		{"two lines apart, two classes, high rationale overlap collapses duplicate",
+			at("scheduleEmailReminders.ts", 55, "correctness", "First failure aborts cancel loop", long),
+			at("scheduleEmailReminders.ts", 57, "concurrency", "Loop exits before pending deletes", long), true},
 		{"same class two lines apart, similar text",
 			at("a.go", 10, "correctness", "Nil body closed", long),
 			at("a.go", 12, "correctness", "Close on failed request", long), true},
@@ -1229,4 +1235,293 @@ func TestDeepCritiqueChunksLargeDraftListsAndPreservesPartialFailure(t *testing.
 	if len(withheld) != deepCritiqueMaxChunkFindings-1 {
 		t.Fatalf("withheld = %d, want %d dropped from chunk 1", len(withheld), deepCritiqueMaxChunkFindings-1)
 	}
+}
+
+func TestDeepCritiqueRecoversOmittedGradesWithFreshFallbackWhenFollowUpDropsThem(t *testing.T) {
+	fs := apart([]Finding{
+		finding("first", "error", 0.9),
+		finding("second", "error", 0.9),
+		finding("third", "error", 0.9),
+	})
+	makeReply := func(id string, grades []map[string]any) llms.Response {
+		return llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID: id,
+				Function: &llms.FunctionCall{
+					Name:      submitGrades,
+					Arguments: mustJSONAny(t, map[string]any{"grades": grades}),
+				},
+			}},
+		}
+	}
+	// Initial critique grades only [1]; in-context follow-up returns an error;
+	// fresh focused reasoning-off fallback grades [2] and [3] cleanly.
+	partial := makeReply("c1", []map[string]any{
+		{"number": 1, "evidence": "proven", "impact": "high", "reason": "first real"},
+	})
+	fresh := makeReply("c3", []map[string]any{
+		{"number": 2, "evidence": "proven", "impact": "high", "reason": "second real"},
+		{"number": 3, "evidence": "unsupported", "impact": "low", "reason": "third false"},
+	})
+	reviewer := &deepLLM{
+		critiqueErrs:    []error{nil, errors.New("upstream 502"), nil},
+		critiqueReplies: []llms.Response{partial, {}, fresh},
+	}
+	e := critiqueEngine(t, reviewer)
+
+	kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil {
+		t.Fatalf("unexpected stage failure: %+v", failed)
+	}
+	if got := keptTitles(kept); !slices.Equal(got, []string{"first", "second"}) {
+		t.Errorf("kept = %v, want [first second]", got)
+	}
+	if len(withheld) != 1 || withheld[0].Finding.Title != "third" || strings.Contains(withheld[0].Reason, "no grade") {
+		t.Errorf("withheld = %+v, want third graded unsupported with zero ungraded findings", withheld)
+	}
+	if reviewer.critiqued != 3 {
+		t.Fatalf("critique calls = %d, want 3 (initial + failed follow-up + fresh fallback)", reviewer.critiqued)
+	}
+	// Fresh fallback call must be a compact 2-message prompt with reasoning off
+	// and bounded max tokens, containing only omitted comments [2] and [3].
+	freshMsgs := reviewer.critiqueMessages[2]
+	if len(freshMsgs) != 2 {
+		t.Errorf("fresh fallback message count = %d, want 2 (system + omitted user block)", len(freshMsgs))
+	}
+	if strings.Contains(freshMsgs[1].Content, "[1]") || !strings.Contains(freshMsgs[1].Content, "[2]") || !strings.Contains(freshMsgs[1].Content, "[3]") {
+		t.Errorf("fresh fallback prompt = %q, want only omitted [2] and [3]", freshMsgs[1].Content)
+	}
+	if !reviewer.critiqueOff[2] {
+		t.Errorf("fresh fallback critiqueOff[2] = false, want true")
+	}
+	if reviewer.critiqueMaxTokens[2] != compactForcedOffMaxTokens {
+		t.Errorf("fresh fallback maxTokens = %d, want %d", reviewer.critiqueMaxTokens[2], compactForcedOffMaxTokens)
+	}
+}
+
+func TestMergeMissingGradesAlignsRenumberedMultiItemReply(t *testing.T) {
+	base := []critiqueGrade{{Number: 0, Evidence: "proven", Impact: "high", Reason: "ok"}}
+	renumbered := []critiqueGrade{
+		{Number: 1, Evidence: "proven", Impact: "high", Reason: "grade for 6"},
+		{Number: 2, Evidence: "unsupported", Impact: "low", Reason: "grade for 7"},
+		{Number: 3, Evidence: "proven", Impact: "medium", Reason: "grade for 8"},
+	}
+	merged := mergeMissingGrades(base, renumbered, []int{6, 7, 8}, 8)
+	if len(merged) != 4 {
+		t.Fatalf("merged len = %d, want 4", len(merged))
+	}
+	gotNums := []int{merged[1].Number, merged[2].Number, merged[3].Number}
+	if !slices.Equal(gotNums, []int{5, 6, 7}) {
+		t.Errorf("merged 0-based numbers = %v, want [5 6 7]", gotNums)
+	}
+
+	// A single-item reply returning number 1 when only [2] was requested must
+	// not be misattributed to [2].
+	single := []critiqueGrade{{Number: 1, Evidence: "proven", Impact: "high", Reason: "repeated comment 1"}}
+	unmerged := mergeMissingGrades(base, single, []int{2}, 2)
+	if len(unmerged) != 1 {
+		t.Errorf("single-item mismatch merged len = %d, want 1 (unmerged)", len(unmerged))
+	}
+}
+
+func TestDeepCritiqueReasoningOffFallbackCapsMaxTokens(t *testing.T) {
+	fs := apart([]Finding{finding("first", "error", 0.9)})
+	reviewer := &deepLLM{
+		critiqueReplies: []llms.Response{
+			{Content: "prose instead of grades"},
+			*gradeAll(t, "proven"),
+		},
+	}
+	e := critiqueEngine(t, reviewer)
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
+
+	kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil || len(kept) != 1 {
+		t.Fatalf("kept=%d failed=%+v, want 1 kept and nil failure", len(kept), failed)
+	}
+	if len(reviewer.critiqueMaxTokens) < 2 || !reviewer.critiqueOff[1] || reviewer.critiqueMaxTokens[1] != compactForcedOffMaxTokens {
+		t.Errorf("retry off=%v maxTokens=%v, want retry with reasoning off and maxTokens=%d",
+			reviewer.critiqueOff, reviewer.critiqueMaxTokens, compactForcedOffMaxTokens)
+	}
+}
+
+func TestDecodeGradesJSONRecoversTrailingStopTagAndRejectsJunk(t *testing.T) {
+	valid := `{"grades":[{"number":1,"evidence":"proven","impact":"high","reason":"real"}]}`
+	for _, tc := range []struct {
+		name   string
+		raw    string
+		wantOK bool
+	}{
+		{"DSML stop tag trailer", valid + "<｜DSML｜function_calls>", true},
+		{"closing tool tag trailer", valid + "</tool_call>", true},
+		{"markdown fence trailer", valid + "\n```", true},
+		{"truncated JSON rejected", `{"grades":[{"number":1`, false},
+		{"non-tag trailing text rejected", valid + " extra words", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grades, ok := decodeGradesJSON(tc.raw)
+			if ok != tc.wantOK {
+				t.Fatalf("decodeGradesJSON() ok = %v, want %v (grades=%+v)", ok, tc.wantOK, grades)
+			}
+			if tc.wantOK && len(grades) != 1 {
+				t.Errorf("grades = %d, want 1", len(grades))
+			}
+		})
+	}
+}
+
+func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors(t *testing.T) {
+	makeChunkReply := func(id string, total int, keepIdx int) llms.Response {
+		grades := make([]map[string]any, total)
+		for i := range grades {
+			ev := "unsupported"
+			if i == keepIdx {
+				ev = "proven"
+			}
+			grades[i] = map[string]any{
+				"number":   i + 1,
+				"evidence": ev,
+				"impact":   "high",
+				"reason":   fmt.Sprintf("grade %d", i+1),
+			}
+		}
+		return llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID: id,
+				Function: &llms.FunctionCall{
+					Name:      submitGrades,
+					Arguments: mustJSONAny(t, map[string]any{"grades": grades}),
+				},
+			}},
+		}
+	}
+
+	buildDrafts := func() []Finding {
+		fs := make([]Finding, deepCritiqueMaxChunkFindings+2)
+		for i := range fs {
+			f := finding(fmt.Sprintf("distinct bug number %d", i+1), "error", 0.90)
+			f.Path = fmt.Sprintf("file%02d.go", i+1)
+			f.Line = 10 + i
+			fs[i] = f
+		}
+		return fs
+	}
+
+	t.Run("survivors from two chunks trigger one consolidation pass", func(t *testing.T) {
+		fs := buildDrafts()
+		consolidation := llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID: "c3",
+				Function: &llms.FunctionCall{
+					Name: submitGrades,
+					Arguments: mustJSONAny(t, map[string]any{
+						"grades": []map[string]any{
+							{"number": 1, "evidence": "proven", "impact": "high", "reason": "canonical"},
+							{"number": 2, "evidence": "proven", "impact": "high", "duplicate_of": 1, "reason": "same root cause across files"},
+						},
+					}),
+				},
+			}},
+		}
+		reviewer := &deepLLM{
+			critiqueReplies: []llms.Response{
+				makeChunkReply("c1", deepCritiqueMaxChunkFindings, 0),
+				makeChunkReply("c2", 2, 0),
+				consolidation,
+			},
+		}
+		e := critiqueEngine(t, reviewer)
+
+		kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if reviewer.critiqued != 3 {
+			t.Fatalf("critique calls = %d, want 3 (2 chunks + 1 cross-chunk consolidation)", reviewer.critiqued)
+		}
+		if got := keptTitles(kept); !slices.Equal(got, []string{"distinct bug number 1"}) {
+			t.Errorf("kept = %v, want only canonical survivor after cross-chunk dedup", got)
+		}
+		if len(withheld) != len(fs)-1 {
+			t.Errorf("withheld = %d, want %d", len(withheld), len(fs)-1)
+		}
+	})
+
+	t.Run("survivors from only one chunk do not trigger extra pass", func(t *testing.T) {
+		fs := buildDrafts()
+		chunk1Grades := make([]map[string]any, deepCritiqueMaxChunkFindings)
+		for i := range chunk1Grades {
+			ev := "unsupported"
+			if i < 2 {
+				ev = "proven"
+			}
+			chunk1Grades[i] = map[string]any{"number": i + 1, "evidence": ev, "impact": "high", "reason": "g"}
+		}
+		reply1 := llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID:       "c1",
+				Function: &llms.FunctionCall{Name: submitGrades, Arguments: mustJSONAny(t, map[string]any{"grades": chunk1Grades})},
+			}},
+		}
+		reviewer := &deepLLM{
+			critiqueReplies: []llms.Response{
+				reply1,
+				makeChunkReply("c2", 2, -1),
+			},
+		}
+		e := critiqueEngine(t, reviewer)
+
+		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if reviewer.critiqued != 2 {
+			t.Fatalf("critique calls = %d, want 2 (no consolidation when survivors came from one chunk)", reviewer.critiqued)
+		}
+		if len(kept) != 2 {
+			t.Errorf("kept = %d, want 2", len(kept))
+		}
+	})
+
+	t.Run("same-line distinct verified bugs survive chunk merge into consolidation", func(t *testing.T) {
+		fs := buildDrafts()
+		// Put two distinct verified bugs sharing only one subject token on the
+		// same line in chunk 1; post-critique chunk merge must not collapse them
+		// with the loose pre-critique overlap threshold.
+		fs[0].Path, fs[0].Line = "scheduleEmailReminders.ts", 57
+		fs[0].Title = "SendGrid client API key is never set in this cron handler"
+		fs[0].Rationale = "only sgMail.setApiKey is called, not client.setApiKey"
+		fs[1].Path, fs[1].Line = "scheduleEmailReminders.ts", 57
+		fs[1].Title = "One failed SendGrid cancel aborts the whole cancellation sweep"
+		fs[1].Rationale = "single try/catch around the loop skips remaining reminder deletes"
+		chunk1Grades := make([]map[string]any, deepCritiqueMaxChunkFindings)
+		for i := range chunk1Grades {
+			ev := "unsupported"
+			if i < 2 {
+				ev = "proven"
+			}
+			chunk1Grades[i] = map[string]any{"number": i + 1, "evidence": ev, "impact": "high", "reason": "g"}
+		}
+		reply1 := llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID:       "c1",
+				Function: &llms.FunctionCall{Name: submitGrades, Arguments: mustJSONAny(t, map[string]any{"grades": chunk1Grades})},
+			}},
+		}
+		reviewer := &deepLLM{
+			critiqueReplies: []llms.Response{
+				reply1,
+				makeChunkReply("c2", 2, -1),
+			},
+		}
+		e := critiqueEngine(t, reviewer)
+
+		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if len(kept) != 2 {
+			t.Fatalf("kept = %v, want both distinct verified bugs on line 57 preserved", keptTitles(kept))
+		}
+	})
 }

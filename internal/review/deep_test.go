@@ -59,6 +59,7 @@ type deepLLM struct {
 	forcedEffort                []llms.ReasoningEffort
 	forcedMaxTokens             []int
 	critiqueOff                 []bool
+	critiqueMaxTokens           []int
 	critiqueMessages            [][]llms.Message
 	sampling                    []*llms.CallOptions
 	offeredTools                int
@@ -102,6 +103,11 @@ func (d *deepLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts
 		d.critiqueMessages = append(d.critiqueMessages, slices.Clone(msgs))
 		r := applied.Reasoning
 		d.critiqueOff = append(d.critiqueOff, r != nil && r.Enabled != nil && !*r.Enabled)
+		maxTok := 0
+		if applied.MaxTokens != nil {
+			maxTok = *applied.MaxTokens
+		}
+		d.critiqueMaxTokens = append(d.critiqueMaxTokens, maxTok)
 		if i := d.critiqued - 1; i < len(d.critiqueErrs) && d.critiqueErrs[i] != nil {
 			return nil, d.critiqueErrs[i]
 		}
@@ -294,6 +300,7 @@ func TestADeepAgentThatFailsLeavesTheOtherAgentsFindingsAndIsNamedInTheReport(t 
 		ordinary:    mustJSON(t, Result{Findings: fs[1:]}),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -327,6 +334,7 @@ func TestWhenEveryDeepAgentFailsTheBatchIsReviewedTheOrdinaryWayAndTheReportSays
 		ordinary:    mustJSON(t, Result{Findings: fs}),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -467,6 +475,7 @@ func TestADeepAgentThatAnswersInProseIsAskedToSubmit(t *testing.T) {
 		grades:        gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -495,6 +504,7 @@ func TestAForcedSubmissionThatRunsOutStepsDownToLowEffortThenNoReasoning(t *test
 		grades: gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -547,6 +557,7 @@ func TestAForcedSubmissionCutMidAnswerStepsDownTheLadder(t *testing.T) {
 		grades:        gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -618,6 +629,7 @@ func TestDeepAgentsThatSubmitNothingProduceASilentReviewWithNoFailedStage(t *tes
 		ordinary: mustJSON(t, Result{Findings: twoFindings()}),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -676,6 +688,7 @@ func TestADeepReviewCompletesOnAModelThatTakesNoTemperature(t *testing.T) {
 		grades:            gradeAll(t, "proven", "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -738,6 +751,7 @@ func TestTheCritiqueIsSentAgainWithoutATemperatureTheModelRefuses(t *testing.T) 
 		grades:            gradeAll(t, "proven", "unsupported"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -771,6 +785,7 @@ func TestADeepAgentWhoseFindingsDoNotParseIsAskedToSendThemAgain(t *testing.T) {
 		grades:   gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	report, err := e.Review(context.Background(), vcs.Ref{})
 	if err != nil {
 		t.Fatal(err)
@@ -1208,6 +1223,39 @@ func TestParseSubmissionRejectsNullWithoutNilWrap(t *testing.T) {
 	}
 }
 
+func TestParseSubmissionRecoversTrailingStopTagAndRejectsCorruptedTrailers(t *testing.T) {
+	valid := `{"findings":[{"path":"app.go","line":4,"severity":"warning","class":"correctness","title":"Nil check missing","rationale":"panics on nil","confidence":0.85}]}`
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantOK  bool
+		wantLen int
+	}{
+		{"deepseek DSML stop tag trailer", valid + "<｜DSML｜function_calls>", true, 1},
+		{"xml closing tool_call trailer", valid + "\n</tool_call>", true, 1},
+		{"markdown fence trailer", valid + "\n```", true, 1},
+		{"empty findings with trailing tag", `{"findings":[]}<|im_end|>`, true, 0},
+		{"truncated json fails for repair", `{"findings":[{"path":"app.go"`, false, 0},
+		{"non-tag trailing junk fails for repair", valid + ` trailing garbage`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := parseSubmission(tc.raw)
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("parseSubmission() error = %v, want nil", err)
+				}
+				if len(res.Findings) != tc.wantLen {
+					t.Errorf("findings = %d, want %d", len(res.Findings), tc.wantLen)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("parseSubmission(%q) succeeded with %+v, want error", tc.raw, res)
+			}
+		})
+	}
+}
+
 func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) {
 	fs := confident(twoFindings(), 0.9)
 	reviewer := &deepLLM{
@@ -1221,6 +1269,7 @@ func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) 
 		grades: gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
 	e.Config.Review.Deep.MaxTokens = 0
 	e.Config.Review.Deep.MaxTurns = 1
 	e.Config.Review.Deep.CoverageSweep = false
@@ -1228,7 +1277,7 @@ func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) 
 	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
 		t.Fatal(err)
 	}
-	want := []int{deepForcedMaxTokens, deepForcedMaxTokens, deepForcedMaxTokens}
+	want := []int{deepForcedMaxTokens, deepForcedMaxTokens, compactForcedOffMaxTokens}
 	if !slices.Equal(reviewer.forcedMaxTokens, want) {
 		t.Errorf("forced max tokens per rung = %v, want %v", reviewer.forcedMaxTokens, want)
 	}
@@ -1288,7 +1337,7 @@ func TestCompactDeepBoundsForcedSubmissionTokensAndStepsStraightToOff(t *testing
 	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
 		t.Fatal(err)
 	}
-	wantTokens := []int{compactForcedMaxTokens, deepForcedMaxTokens}
+	wantTokens := []int{compactForcedMaxTokens, compactForcedOffMaxTokens}
 	if !slices.Equal(reviewer.forcedMaxTokens, wantTokens) {
 		t.Errorf("compact forced max tokens = %v, want %v", reviewer.forcedMaxTokens, wantTokens)
 	}
@@ -1369,5 +1418,44 @@ func TestCompactSweepReasoningDropsHigherEffortWithoutUpgradingOff(t *testing.T)
 		if got := compactSweepReasoning(tc.in); got != tc.want {
 			t.Errorf("compactSweepReasoning(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestSweepRelevantBatchExcludesTestsDocsAndLockfilesWhileKeepingStyles(t *testing.T) {
+	paths := []string{
+		"pkg/handler.go",
+		"pkg/handler_test.go",
+		"tests/test_queue.py",
+		"app/assets/stylesheets/header.scss",
+		"go.sum",
+		"go.work.sum",
+		"README.md",
+	}
+	entries := make([]bundle.Entry, len(paths))
+	for i, p := range paths {
+		entries[i] = bundle.Entry{File: &diff.File{Path: p}}
+	}
+	got := sweepRelevantBatch(bundle.Batch{Entries: entries})
+	want := []string{"pkg/handler.go", "app/assets/stylesheets/header.scss"}
+	if !slices.Equal(got.Paths(), want) {
+		t.Errorf("sweepRelevantBatch paths = %v, want %v", got.Paths(), want)
+	}
+}
+
+func TestDeepAgentAppliesDefaultTurnMaxTokensWhenUnset(t *testing.T) {
+	reviewer := &deepLLM{
+		general:  []llms.Response{submit(t, nil)},
+		security: []llms.Response{submit(t, nil)},
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	e.Config.Review.Deep.MaxTokens = 0
+	e.Config.Review.Deep.CoverageSweep = false
+
+	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewer.sampling) == 0 || reviewer.sampling[0].MaxTokens == nil || *reviewer.sampling[0].MaxTokens != deepTurnMaxTokens {
+		t.Fatalf("sampling[0].MaxTokens = %+v, want %d", reviewer.sampling, deepTurnMaxTokens)
 	}
 }
