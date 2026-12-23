@@ -748,8 +748,10 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 			Role:    llms.RoleUser,
 			Content: fmt.Sprintf("Your lookups are complete. Call %s now with all %d grades, one for every draft comment from [1] through [%d].", submitGrades, len(findings), len(findings)),
 		})
-		forceOpts := append(client.CallOptionsWith(&zero, critiqueLevel), submitOnly, choiceSubmit)
-		resp, callErr := e.generateDeep(ctx, client, forceMsgs, forceOpts, deepCallTimeout)
+		activeLevel = config.ReasoningOff
+		stripReasoning = true
+		forceOpts := append(client.CallOptionsWith(&zero, config.ReasoningOff), submitOnly, choiceSubmit, llms.WithMaxTokens(compactForcedOffMaxTokens))
+		resp, callErr := e.generateDeep(ctx, client, stripMessageReasoning(forceMsgs), forceOpts, deepCallTimeout)
 		lastResp, lastErr = resp, callErr
 		if callErr == nil {
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
@@ -1253,6 +1255,7 @@ func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiA
 		default:
 			if target, dup := resolveCritiqueDuplicate(i, byNumber, factuallyValid); dup {
 				absorb(&merged[target], merged[i])
+				appendDuplicateSite(&merged[target], merged[i])
 				promoteGrade(&mergedGrades[target], mergedGrades[i])
 				droppedAsDup[i] = true
 				withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert,
@@ -1327,6 +1330,47 @@ func resolveCritiqueDuplicate(start int, byNumber map[int]critiqueGrade, survive
 		}
 		cur = *next
 	}
+}
+
+const (
+	// deepDuplicateSiteGap is the same-file line distance beyond which a
+	// critique duplicate represents a separate call site to preserve on the
+	// surviving comment rather than dropping silently.
+	deepDuplicateSiteGap    = 10
+	deepDuplicateSiteMaxAdd = 4
+)
+
+func appendDuplicateSite(survivor *Finding, dup Finding) {
+	if dup.Path == "" {
+		return
+	}
+	if dup.Path == survivor.Path && abs(dup.Line-survivor.Line) <= deepDuplicateSiteGap {
+		return
+	}
+	loc := dup.Path
+	if dup.Line > 0 {
+		loc = fmt.Sprintf("%s:%d", dup.Path, dup.Line)
+	}
+	if strings.Contains(survivor.Rationale, loc) || strings.Contains(survivor.Title, loc) {
+		return
+	}
+	if strings.Count(survivor.Rationale, "Also occurs at `") >= deepDuplicateSiteMaxAdd {
+		return
+	}
+	title := oneLine(dup.Title)
+	note := fmt.Sprintf("Also occurs at `%s`", loc)
+	if title != "" {
+		note = fmt.Sprintf("%s: %s", note, title)
+	}
+	if strings.TrimSpace(survivor.Rationale) == "" {
+		survivor.Rationale = note
+		return
+	}
+	sep := "\n\n"
+	if strings.Contains(survivor.Rationale, "Also occurs at `") {
+		sep = "\n"
+	}
+	survivor.Rationale += sep + note
 }
 
 const critiqueSchema = `{"type":"object","properties":{"grades":{"type":"array","items":{"type":"object","properties":{` +
