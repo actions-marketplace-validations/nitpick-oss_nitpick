@@ -275,6 +275,36 @@ func newDeepNotes() *deepNotes {
 	return &deepNotes{failures: map[string]string{}, fellBack: map[string]bool{}}
 }
 
+// deepNotesKey carries one attempt's notes, so a batch that a second model or
+// a split went on to review does not report the attempt it replaced.
+type deepNotesKey struct{}
+
+// notes returns the attempt's notes when ctx carries one, and the review's
+// otherwise.
+func (e *Engine) notes(ctx context.Context) *deepNotes {
+	if n, ok := ctx.Value(deepNotesKey{}).(*deepNotes); ok {
+		return n
+	}
+	return e.deepNotes
+}
+
+// add copies an attempt's notes into the review's.
+func (n *deepNotes) add(attempt *deepNotes) {
+	if n == nil || attempt == nil {
+		return
+	}
+	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for agent, reason := range attempt.failures {
+		if _, ok := n.failures[agent]; !ok {
+			n.failures[agent] = reason
+		}
+	}
+	maps.Copy(n.fellBack, attempt.fellBack)
+}
+
 // agentFailed records that an agent did not finish a batch. The first reason
 // seen for an agent is the one reported.
 func (n *deepNotes) agentFailed(agent string, err error) {
@@ -335,7 +365,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	tools := e.repositoryTools(vcs.Ref{})
 	if !tools.canRead() {
 		e.log().Warn("deep-review needs a git checkout to search; reviewing from the diff alone")
-		e.deepNotes.ranWithoutTools("no git checkout to search")
+		e.notes(ctx).ranWithoutTools("no git checkout to search")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	if !tools.canSearch() {
@@ -344,13 +374,13 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	at := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleSystem })
 	if at < 0 {
 		e.log().Warn("deep-review found no system prompt to extend; reviewing from the diff alone")
-		e.deepNotes.ranWithoutTools("no system prompt")
+		e.notes(ctx).ranWithoutTools("no system prompt")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	agents, err := e.deepAgents(client, msgs[at].Content, tools.canSearch())
 	if err != nil {
 		e.log().Warn("deep-review agents could not be built; reviewing from the diff alone", "error", err)
-		e.deepNotes.ranWithoutTools("agents could not be built")
+		e.notes(ctx).ranWithoutTools("agents could not be built")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	// Under CompactDeep with CoverageSweep, partition multi-file batches across
@@ -387,7 +417,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		sweepJobs, err := e.deepMicroscopeJobs(client, prContext, b, trailing, tools.canSearch())
 		if err != nil {
 			e.log().Warn("deep-review microscope prompt unavailable; running whole-PR agents only", "error", err)
-			e.deepNotes.agentFailed("sweep", err)
+			e.notes(ctx).agentFailed("sweep", err)
 			degraded = true
 			if compactPartition {
 				for _, agent := range agents {
@@ -405,7 +435,12 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		}
 	}
 	if len(jobs) == 0 {
-		return Result{}, deepOutcome{reviewed: true}
+		// Only a security-only roster gets here. Skipping its agent saves a
+		// call when another agent reads the batch; with none, the skip would
+		// report a batch nobody read as a clean one.
+		for _, agent := range agents {
+			jobs = append(jobs, deepJob{name: agent.name, system: agent.system, maxTurns: e.Config.Review.Deep.MaxTurns})
+		}
 	}
 
 	results := make([]Result, len(jobs))
@@ -453,7 +488,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	for i, job := range jobs {
 		if errs[i] != nil {
 			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", job.name, "error", errs[i])
-			e.deepNotes.agentFailed(job.name, errs[i])
+			e.notes(ctx).agentFailed(job.name, errs[i])
 			if budgetErr == nil {
 				if r, ok := llm.AsBudgetRefusal(errs[i]); ok {
 					budgetErr = r
@@ -476,7 +511,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 			return Result{}, deepOutcome{degraded: true, fatal: budgetErr}
 		}
 		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(jobs))
-		e.deepNotes.ranWithoutTools("every agent failed")
+		e.notes(ctx).ranWithoutTools("every agent failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	return merged, deepOutcome{reviewed: true, degraded: degraded}
@@ -826,6 +861,13 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			break
 		}
 		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
+		submitted, filed, parseErr := submittedFindings(resp.ToolCalls)
+		if filed {
+			if parseErr != nil {
+				e.log().Warn("one of an agent's submit calls did not parse; keeping the others", "agent", name, "error", parseErr)
+			}
+			return finish(submitted)
+		}
 		answers := lookupTurn(ctx, tools, resp.ToolCalls, len(resp.ToolCalls))
 		for i, call := range resp.ToolCalls {
 			fn, args, raw := "", map[string]any{}, ""
@@ -834,10 +876,7 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 				_ = unmarshalToolJSON(raw, &args)
 			}
 			if fn == submitFindings {
-				r, err := parseSubmission(raw)
-				if err == nil {
-					return finish(r)
-				}
+				_, err := parseSubmission(raw)
 				// A tool call needs an answer or the next request is invalid, and
 				// the answer that lets the agent repair its submission is the
 				// error. Failing here would cost the batch the whole agent over
@@ -963,15 +1002,15 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 		}
 		run.add(resp.Usage)
 		var unparsed error
-		for _, call := range resp.ToolCalls {
-			if call.Function != nil && call.Function.Name == submitFindings && resp.FinishReason != llms.FinishReasonLength {
-				r, err := parseSubmission(call.Function.Arguments)
-				if err == nil {
-					return r, nil
+		if resp.FinishReason != llms.FinishReasonLength {
+			submitted, filed, parseErr := submittedFindings(resp.ToolCalls)
+			if filed {
+				if parseErr != nil {
+					e.log().Warn("one of the forced submit calls did not parse; keeping the others", "error", parseErr)
 				}
-				unparsed = err
-				break
+				return submitted, nil
 			}
+			unparsed = parseErr
 		}
 		e.log().Warn("a forced submission made no usable tool call",
 			"step", step+1, "finish", resp.FinishReason, "content_bytes", len(resp.Content), "unparsed", unparsed != nil)
@@ -1096,6 +1135,31 @@ func unmarshalToolJSON(raw string, dst any) error {
 		return err
 	}
 	return json.Unmarshal([]byte(clean), dst)
+}
+
+// submittedFindings merges every submit_findings call of one reply. A model
+// that calls tools in parallel may file one finding per call, and the first
+// call alone would drop the rest. It reports whether any call parsed, and the
+// first parse failure.
+func submittedFindings(calls []llms.ToolCall) (Result, bool, error) {
+	var merged Result
+	var firstErr error
+	filed := false
+	for _, call := range calls {
+		if call.Function == nil || call.Function.Name != submitFindings {
+			continue
+		}
+		r, err := parseSubmission(call.Function.Arguments)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		filed = true
+		merged.Findings = append(merged.Findings, r.Findings...)
+	}
+	return merged, filed, firstErr
 }
 
 // parseSubmission reads the arguments of a submit_findings call, rejecting
