@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -101,9 +102,51 @@ func TestFastReviewSelectsConcurrencyForEachProvider(t *testing.T) {
 	}
 }
 
+func TestFastReviewBoundsConfiguredFallbackModel(t *testing.T) {
+	cfg := config.Defaults()
+	fallback := config.ModelSpec{Provider: "openrouter", Model: "fallback", Reasoning: "high", MaxTokens: 32000, StructuredOutput: config.StructuredSchema}
+	cfg.Models.Default.Fallback = &fallback
+	applyFastReviewScope(cfg)
+	got, ok := cfg.Models.Review.ResolveFallback()
+	if !ok || got.Model != fallback.Model || got.Reasoning != config.ReasoningOff || got.MaxTokens != fastReviewMaxTokens || got.StructuredOutput != config.StructuredText {
+		t.Fatal("configured fallback escaped fast-review scope")
+	}
+	if fallback.Reasoning != "high" {
+		t.Fatal("scoping mutated the input fallback")
+	}
+}
+
+func TestFastReviewDisablesRepositoryAndAutomaticLearnings(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Review.Learnings = config.Learnings{Enabled: true, Mode: "auto"}
+	applyFastReviewScope(cfg)
+	if cfg.Review.Learnings.Enabled || cfg.Review.Learnings.Mode == "auto" {
+		t.Fatal("fast review can still load learnings from outside the diff")
+	}
+}
+
 func TestFastReviewRejectsEngineeringProfile(t *testing.T) {
 	err := runFastReview(t.Context(), []string{"-profile", "engineering"})
 	if err == nil || !strings.Contains(err.Error(), "does not support") {
 		t.Fatalf("fast-review engineering profile error = %v", err)
+	}
+}
+
+func TestFastReviewConfiguresTheMeasuredConfidenceFloor(t *testing.T) {
+	// Mutation: stop setting FastConfidenceFloor in runFastReview and low-confidence
+	// findings reach the report unfiltered.
+	orig := scopedReview
+	t.Cleanup(func() { scopedReview = orig })
+	var got *review.Engine
+	scopedReview = func(_ context.Context, _ string, _ []string, _ func(*config.Config), configure func(*review.Engine)) error {
+		got = &review.Engine{}
+		configure(got)
+		return nil
+	}
+	if err := runFastReview(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.FastConfidenceFloor != fastReviewConfidenceFloor {
+		t.Fatalf("FastConfidenceFloor = %v, want %v", got, fastReviewConfidenceFloor)
 	}
 }

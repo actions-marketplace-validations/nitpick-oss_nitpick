@@ -41,6 +41,11 @@ type Engine struct {
 	// every finding, which is the ordinary review contract.
 	FastLimit int
 
+	// FastConfidenceFloor withholds fast-review model findings whose reported
+	// confidence falls below this threshold before FastLimit is applied. Zero
+	// keeps every finding.
+	FastConfidenceFloor float64
+
 	// FastReview marks a bounded first pass. It does not provide reusable
 	// coverage, resolve prior threads, or approve a pull request.
 	FastReview bool
@@ -69,9 +74,9 @@ type Engine struct {
 	// asynchronous message board instead of isolated deep-review agents.
 	SwarmPeers int
 
-	// swarmBoard coordinates peers across all batches of one swarm-review run
-	// and feeds verified/refuted peer notes into critique.
-	swarmBoard *swarmBoard
+	// swarmBoards holds one peer board per batch of the current swarm-review
+	// run and feeds verified/refuted peer notes into critique.
+	swarmBoards *swarmBoardSet
 
 	// deepNotes collects what failed during the current deep review, for the
 	// report. It is replaced at the start of every analysis.
@@ -1431,7 +1436,23 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// other way around, an incremental re-review of a file whose findings did
 	// not change fills FastLimit with withheld recurrences and reports the fresh
 	// findings below them as omitted.
+	if e.FastConfidenceFloor > 0 && len(findings) > 0 {
+		kept := make([]Finding, 0, len(findings))
+		for _, f := range findings {
+			if !f.FromAnalyzer && f.Confidence != nil && *f.Confidence < e.FastConfidenceFloor {
+				overruled = append(overruled, Overruled{
+					Finding: f,
+					Expert:  "the fast-review filter",
+					Reason:  fmt.Sprintf("its confidence of %.2f is below the floor of %.2f", *f.Confidence, e.FastConfidenceFloor),
+				})
+				continue
+			}
+			kept = append(kept, f)
+		}
+		findings = kept
+	}
 	if e.FastLimit > 0 && len(findings) > e.FastLimit {
+		rankFastFindings(findings)
 		report.OmittedFindings = len(findings) - e.FastLimit
 		findings = findings[:e.FastLimit]
 	}
@@ -2044,9 +2065,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 	e.assessedDesignTasks = nil
 	e.deepNotes = newDeepNotes()
 	if e.SwarmPeers > 0 {
-		e.swarmBoard = newSwarmBoard(swarmMinPostGap)
+		e.swarmBoards = newSwarmBoardSet()
 	} else {
-		e.swarmBoard = nil
+		e.swarmBoards = nil
 	}
 	// Built once for the default reviewer so a prompt error surfaces before
 	// any batch runs; routed reviewers build theirs on first use.
@@ -2061,6 +2082,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		mu       sync.Mutex
 		findings []Finding
 		failures int
+		// unusable counts the failed batches whose model answered with nothing
+		// usable, a cause the person running the review can act on.
+		unusable int
 		// refused is the first batch the server refused for a spend cap. A run in which every
 		// batch was refused reports that, and not a count of failures: the refusal says what is
 		// spent, when the window resets, and how to ask for more, and the log line it came in is
@@ -2132,6 +2156,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 				if q, ok := llm.AsProviderBudgetError(err); ok && providerBudget == nil {
 					providerBudget = q
 				}
+				if llm.ShouldEscalate(err) {
+					unusable++
+				}
 				failures++
 				unreviewed = append(unreviewed, b.Paths()...)
 				return
@@ -2164,6 +2191,10 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		}
 		if providerBudget != nil {
 			return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed: %w", failures, providerBudget)
+		}
+		if unusable == failures {
+			return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed: the model gave no usable answer, "+
+				"even when asked again; set or change models.default.fallback, or choose another model", failures)
 		}
 		return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed; see log for details", failures)
 	}
@@ -2217,10 +2248,10 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 	prContext := pullRequestContext(pr)
 
 	var (
-		mu       sync.Mutex
-		out      []Finding
-		failures int
-		wg       sync.WaitGroup
+		mu   sync.Mutex
+		out  []Finding
+		errs []error
+		wg   sync.WaitGroup
 	)
 
 	for _, b := range plan.Batches {
@@ -2245,7 +2276,7 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 
 			if err != nil {
 				e.log().Warn("style batch failed", "files", b.Paths(), "error", err)
-				failures++
+				errs = append(errs, err)
 				return
 			}
 			for _, f := range result {
@@ -2262,16 +2293,16 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	// Mirror analyze()'s guard: a style pass where every batch failed produced
-	// nothing, and reporting that as "no style findings" is the same lie as
-	// reporting a failed review as clean.
-	if failures > 0 && failures == len(plan.Batches) {
-		return nil, fmt.Errorf("all %d style batches failed", failures)
-	}
-
 	// Batches finish in whatever order they finish; triage's prompt has to be
 	// the same on every run, as analyze()'s is.
 	sortFindings(out)
+
+	// Any failed batch is an error, not only all of them: the files it held
+	// have no style findings because nobody looked, and the caller publishes
+	// what the other batches found either way.
+	if len(errs) > 0 {
+		return out, fmt.Errorf("%d of %d style batches failed: %w", len(errs), len(plan.Batches), errors.Join(errs...))
+	}
 	return out, nil
 }
 
@@ -2375,13 +2406,14 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 		// repository at the reviewed commit, so the key carries both the mode
 		// and the reviewed revision: a resumed run must never serve one mode's
 		// answer to another, nor serve stale lookup findings across commits.
-		if e.SwarmPeers > 0 {
-			roster := make([]string, len(clients))
-			for i, c := range clients {
-				roster[i] = c.String()
-			}
-			keyBase += fmt.Sprintf("\x00swarm-review:%d:%s", e.SwarmPeers, strings.Join(roster, ","))
-		} else {
+		switch {
+		case e.SwarmPeers > 0:
+			keyBase += e.swarmKey(clients)
+		case e.CompactDeep:
+			// Explicit review.deep settings leave review and deep-review with
+			// one configuration, and their shards and turns still differ.
+			keyBase += "\x00compact-deep-review"
+		default:
 			keyBase += "\x00deep-review"
 		}
 		if e.lookups != nil {
@@ -2389,6 +2421,14 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				keyBase += "\x00" + string(ref)
 			}
 		}
+	}
+	if vote, ok := ctx.Value(voteKey{}).(int); ok {
+		keyBase += fmt.Sprintf("\x00vote:%d", vote)
+	}
+	if noReasoning {
+		// A half reviewed without reasoning can later be planned as a batch of
+		// its own, which is owed the configured reasoning.
+		keyBase += "\x00no-reasoning"
 	}
 	key := e.progress.key(client, keyBase, body.String())
 	if bounded {
@@ -2464,6 +2504,9 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				return nil, err
 			}
 		}
+		if e.FastReview && !style && result.Findings == nil {
+			return nil, errors.New("fast-review response requires a findings array")
+		}
 		if e.FastReview && !style && len(result.Findings) > 0 {
 			candidates, encodeErr := json.Marshal(result.Findings)
 			if encodeErr != nil {
@@ -2479,6 +2522,9 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			result, err = llm.Extract[Result](verifyCtx, client, check, schema)
 			if err != nil {
 				return nil, fmt.Errorf("verify fast-review candidates: %w", err)
+			}
+			if result.Findings == nil {
+				return nil, errors.New("fast-review verification requires a findings array")
 			}
 		}
 		if !deep.degraded {
@@ -2514,6 +2560,12 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			f = recovered
 		}
 		if !f.Valid() {
+			// An entry with no words is schema filler. One that states a claim
+			// is a defect nobody will see, so the log has to say it existed.
+			if strings.TrimSpace(f.Title+f.Rationale) != "" {
+				e.log().Warn("dropped an unusable finding: it needs a path, a line and a title",
+					"path", f.Path, "line", f.Line, "title", f.Title, "model", client.String())
+			}
 			continue
 		}
 		e.recordSeverity(&f)

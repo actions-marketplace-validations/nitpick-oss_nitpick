@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
@@ -22,7 +23,7 @@ import (
 )
 
 func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	board.addPeers(2)
 
 	if _, err := board.post("peer-1", swarmPostInput{Content: "   "}); err == nil {
@@ -167,7 +168,7 @@ func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
 }
 
 func TestSwarmBoardEvidenceDigestPrioritizesRefutationsAndDefangsFence(t *testing.T) {
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	if got := board.drainUnlogged(); len(got) != 0 {
 		t.Fatalf("empty board drainUnlogged = %+v, want empty", got)
 	}
@@ -385,6 +386,12 @@ func (p *swarmFakeProvider) GenerateContent(_ context.Context, msgs []llms.Messa
 			}}}, nil
 		}
 		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "p2-read",
+			Function: &llms.FunctionCall{
+				Name:      "read_file",
+				Arguments: `{"path":"auth.ts"}`,
+			},
+		}, {
 			ID: "p2-verify",
 			Function: &llms.FunctionCall{
 				Name:      swarmToolPost,
@@ -414,8 +421,8 @@ func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
 	e.Config.Review.Deep.MaxTurns = 4
 	e.Deep = true
 	e.SwarmPeers = 2
-	e.RepoRoot = appRepo(t)
-	e.swarmBoard = newSwarmBoard(0)
+	e.RepoRoot = gitRepo(t, map[string]string{"auth.ts": "export const x = 1\n", "setup.ts": "export const y = 2\n"})
+	e.swarmBoards = newSwarmBoardSet()
 
 	provider := &swarmFakeProvider{turns: map[string]int{}, prompts: map[string]string{}}
 	client := llm.NewClientForTest(provider, config.ModelSpec{})
@@ -448,7 +455,7 @@ func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
 		t.Errorf("corroborations = %d, want 2 peers (deepAgents=%v)", got, deduped[0].deepAgents)
 	}
 
-	digest := e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	digest := e.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
 	if !strings.Contains(digest, "#1 [VERIFIED]") {
 		t.Fatalf("PR-wide board digest = %q, want verified claim #1", digest)
 	}
@@ -1028,7 +1035,7 @@ func TestSwarmReviewBatchRunsPairedOverseerOnValidatorAndCorroborates(t *testing
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 2
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 	e.Roles.Review = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
 
 	// Single-model swarm (models.validate unset, same spec) must not spawn an overseer.
@@ -1069,7 +1076,7 @@ func TestSwarmReviewBatchRunsPairedOverseerOnValidatorAndCorroborates(t *testing
 	if !sawPeer || !sawOverseer {
 		t.Errorf("findings deepAgents missing peer-1 or overseer: %+v", res.Findings)
 	}
-	digest := e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	digest := e.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
 	if !strings.Contains(digest, "[overseer VERIFY]") {
 		t.Errorf("board evidenceDigest missing overseer verification: %q", digest)
 	}
@@ -1082,7 +1089,7 @@ func TestSwarmReviewBatchRetriesFailedOverseerBeforeDegrading(t *testing.T) {
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 2
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 	e.Roles.Review = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
 	e.Config.Models.Validate = &config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "strong-overseer"}
 	e.Roles.Validate = llm.NewClientForTest(overseerMock, *e.Config.Models.Validate)
@@ -1105,7 +1112,7 @@ func TestSwarmBoardLivePushDeliversSubstantiveUpdatesAndIgnoresPlans(t *testing.
 	// Mutation: include plan messages or reader's own posts in readUnreadSubstantive,
 	// or forget to advance the reader cursor, and peers either receive plan noise
 	// or duplicate inline updates on every subsequent tool turn.
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	board.addPeers(2)
 
 	// Silence proof (Rule 10): empty board, plan-only posts, and self-posts
@@ -1165,7 +1172,7 @@ func TestSwarmApplyBoardCorroborationCreditsIndependentVerifiersOnly(t *testing.
 	// Mutation: skip applyBoardCorroboration, accept self-verifications, or ignore
 	// worker refutations, and either proven verified findings lose multi-peer credit
 	// or refuted/unrelated claims inflate corroboration.
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	cVerified, err := board.post("peer-1", swarmPostInput{
 		Kind: SwarmKindClaim, Path: "pkg/auth.go", Line: 50, Content: "race on token reuse",
 	})
@@ -1266,7 +1273,7 @@ func TestSwarmReviewBatchWithRoutesHeterogeneousEnsembleOntoOneBoard(t *testing.
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 4
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 
 	batch := bundle.Batch{Entries: []bundle.Entry{
 		{File: &diff.File{Path: "app.go"}},
@@ -1322,7 +1329,7 @@ func TestReviewWithRoutesSwarmEnsembleOntoSingleSharedBoard(t *testing.T) {
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 4
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 
 	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
 	findings, _, err := e.reviewWith(context.Background(), reviewers{primary: c1, extra: []*llm.Client{c2, c3}}, "", batch)
@@ -1335,5 +1342,246 @@ func TestReviewWithRoutesSwarmEnsembleOntoSingleSharedBoard(t *testing.T) {
 	}
 	if len(findings) != 4 {
 		t.Fatalf("findings = %d, want 4", len(findings))
+	}
+}
+
+func TestSwarmBoardAcceptsBackToBackClaimsFromOnePeerTurn(t *testing.T) {
+	// Mutation: reintroduce a per-author minimum gap between posts and the
+	// second claim of a batched turn is rejected, which is exactly the turn
+	// shape the peer prompt asks for.
+	board := newSwarmBoard()
+	for i, loc := range []struct {
+		path string
+		line int
+	}{{"a.go", 3}, {"b.go", 9}, {"c.go", 27}} {
+		if _, err := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: loc.path, Line: loc.line, Content: "defect"}); err != nil {
+			t.Fatalf("claim %d in one turn rejected: %v", i+1, err)
+		}
+	}
+	if got := len(board.verifiedClaims()); got != 0 {
+		t.Fatalf("unverified claims reported as verified: %d", got)
+	}
+}
+
+func TestSwarmBoardSetKeepsSameNamedPeersOfDifferentBatchesApart(t *testing.T) {
+	// Mutation: hand every batch the same board (the old PR-wide board) and
+	// batch B's peer-1 both spends batch A's post cap and has its verify of
+	// batch A's claim discarded as self-verification.
+	set := newSwarmBoardSet()
+	a, b := set.open("a"), set.open("b")
+	if a == b {
+		t.Fatal("two batches received the same board")
+	}
+	claim, err := a.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 3, Content: "batch A defect"})
+	if err != nil {
+		t.Fatalf("post claim: %v", err)
+	}
+	for i := 0; i < swarmMaxPostsPerPeer; i++ {
+		if _, err := a.post("peer-1", swarmPostInput{Content: "note"}); err != nil && i < swarmMaxPostsPerPeer-1 {
+			t.Fatalf("batch A post %d: %v", i, err)
+		}
+	}
+	if _, err := b.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Content: "first post in batch B"}); err != nil {
+		t.Fatalf("batch B peer-1 inherited batch A's post cap: %v", err)
+	}
+	if got := b.unreadCountFromOthers("peer-2"); got != 1 {
+		t.Fatalf("batch B peer-2 unread = %d, want 1 (own batch only)", got)
+	}
+	if got := a.unreadCountFromOthers("peer-2"); got != swarmMaxPostsPerPeer {
+		t.Fatalf("batch A peer-2 unread = %d, want %d: batch B's post leaked in", got, swarmMaxPostsPerPeer)
+	}
+	if _, err := a.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "confirmed in batch A"}); err != nil {
+		t.Fatalf("post verify: %v", err)
+	}
+	if got := len(a.verifiedClaims()); got != 1 {
+		t.Fatalf("verified claims in batch A = %d, want 1", got)
+	}
+	if got := len(b.verifiedClaims()); got != 0 {
+		t.Fatalf("batch B inherited batch A's verification: %d", got)
+	}
+}
+
+func TestSwarmBoardSetDigestLabelsEachBatchBoard(t *testing.T) {
+	// Silence proof (Rule 10): no boards and an all-empty board both digest to
+	// the empty string, so critique is not handed a header over nothing.
+	if got := newSwarmBoardSet().evidenceDigest(swarmCritiqueDigestChars); got != "" {
+		t.Fatalf("empty set digest = %q, want empty", got)
+	}
+	set := newSwarmBoardSet()
+	set.open("empty")
+	if got := set.evidenceDigest(swarmCritiqueDigestChars); got != "" {
+		t.Fatalf("one empty board digest = %q, want empty", got)
+	}
+	a, b := set.open("zz-second"), set.open("aa-first")
+	_, _ = a.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Path: "a.go", Line: 1, Content: "alpha fact"})
+	_, _ = b.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Path: "b.go", Line: 2, Content: "beta fact"})
+	got := set.evidenceDigest(swarmCritiqueDigestChars)
+	if !strings.Contains(got, "[Board for aa-first]") || !strings.Contains(got, "[Board for zz-second]") ||
+		!strings.Contains(got, "alpha fact") || !strings.Contains(got, "beta fact") {
+		t.Fatalf("digest does not carry both labelled batches: %q", got)
+	}
+	if strings.Index(got, "aa-first") > strings.Index(got, "zz-second") {
+		t.Fatalf("digest order follows registration, not the batch label: %q", got)
+	}
+}
+
+func TestSwarmBoardPostTruncationKeepsValidUTF8(t *testing.T) {
+	board := newSwarmBoard()
+	board.maxMsgChars = 5
+	msg, err := board.post("peer-1", swarmPostInput{Content: "aaaa世界"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(msg.Content) {
+		t.Fatalf("truncated post is not valid UTF-8: %q", msg.Content)
+	}
+}
+
+func TestSwarmBoardSetDigestStaysInsideItsBudgetAndFavoursBusyBoards(t *testing.T) {
+	set := newSwarmBoardSet()
+	busy, quiet := set.open("busy"), set.open("quiet")
+	for i := 0; i < 10; i++ {
+		_, _ = busy.post(fmt.Sprintf("peer-%d", i%4+1), swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: i + 1, Content: strings.Repeat("evidence ", 30)})
+	}
+	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Content: "one note"})
+	got := set.evidenceDigest(2000)
+	if len(got) > 2000+20 {
+		t.Fatalf("digest is %d bytes for a 2000 budget", len(got))
+	}
+	b, q, _ := strings.Cut(got, "[Board for quiet]")
+	if len(b) <= len(q) {
+		t.Fatalf("busy board got %d bytes and quiet %d; want the busy board favoured", len(b), len(q))
+	}
+}
+
+type splitSubmitPeer struct{ llms.LLM }
+
+func (splitSubmitPeer) Model() string { return "split-submit" }
+
+func (splitSubmitPeer) GenerateContent(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+	var calls []llms.ToolCall
+	for i, title := range []string{"first defect", "second defect"} {
+		f := finding(title, "error", 0.9)
+		f.Path, f.Line = "app.go", 10*(i+1)
+		raw, _ := json.Marshal(Result{Findings: []Finding{f}})
+		calls = append(calls, llms.ToolCall{ID: title, Function: &llms.FunctionCall{Name: submitFindings, Arguments: string(raw)}})
+	}
+	return &llms.Response{ToolCalls: calls}, nil
+}
+
+func TestSwarmPeerThatSplitsItsFindingsAcrossSubmitCallsKeepsThemAll(t *testing.T) {
+	// Mutation: finish on the first submit call alone and the second defect is lost.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 4
+	e.Deep, e.SwarmPeers, e.RepoRoot = true, 1, appRepo(t)
+	client := llm.NewClientForTest(splitSubmitPeer{}, config.ModelSpec{})
+	msgs := []llms.Message{{Role: llms.RoleSystem, Content: "You are a code reviewer."}, {Role: llms.RoleUser, Content: "Review app.go"}}
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || len(res.Findings) != 2 {
+		t.Fatalf("findings = %d (outcome %+v), want both split submissions", len(res.Findings), outcome)
+	}
+}
+
+func TestSwarmBoardSetDigestKeepsAQuietBoardsRefutation(t *testing.T) {
+	// Mutation: drop the minimum share and one refutation beside a busy board
+	// rounds down to no room and never reaches critique.
+	set := newSwarmBoardSet()
+	busy, quiet := set.open("busy"), set.open("quiet")
+	for i := range 40 {
+		_, _ = busy.post(fmt.Sprintf("peer-%d", i%4+1), swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: i + 1, Content: strings.Repeat("evidence ", 30)})
+	}
+	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: "guarded at line 8 " + strings.Repeat("because ", 50)})
+	if got := set.evidenceDigest(1000); !strings.Contains(got, "guarded at line 8") {
+		t.Fatalf("digest lost the quiet board's refutation: %q", got)
+	}
+}
+
+func TestSwarmBoardSetDigestFitsItsBudgetWithManyBoardsAndKeepsEachRefutation(t *testing.T) {
+	// Mutation: give each board the full minimum share and forty boards
+	// overrun the budget; skip long lines and the refutations vanish.
+	set := newSwarmBoardSet()
+	for i := range 40 {
+		b := set.open(fmt.Sprintf("pkg/%02d/%s.go", i, strings.Repeat("x", 60)))
+		_, _ = b.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: fmt.Sprintf("R%02d ", i) + strings.Repeat("é", 200)})
+		// One busy board: with equal boards an oversized floor cancels out.
+		for n := 0; i == 0 && n < 11; n++ {
+			_, _ = b.post("peer-2", swarmPostInput{Content: "note"})
+		}
+	}
+	got := set.evidenceDigest(swarmCritiqueDigestChars)
+	if len(got) > swarmCritiqueDigestChars {
+		t.Errorf("digest is %d bytes, over its %d budget", len(got), swarmCritiqueDigestChars)
+	}
+	if !utf8.ValidString(got) {
+		t.Error("digest is not valid UTF-8")
+	}
+	for i := range 40 {
+		if !strings.Contains(got, fmt.Sprintf("R%02d ", i)) {
+			t.Errorf("board %d's refutation is missing", i)
+		}
+	}
+}
+
+func TestSwarmCacheKeyChangesWithTheOverseerModel(t *testing.T) {
+	// Mutation: leave the overseer out of the key and a resumed run serves one
+	// overseer's findings as another's.
+	worker := llm.NewClientForTest(&hetPeerMock{modelName: "w"}, config.ModelSpec{Provider: "p", Model: "w"})
+	key := func(overseer string) string {
+		cfg := config.Defaults()
+		spec := config.ModelSpec{Provider: "p", Model: overseer}
+		cfg.Models.Validate = &spec
+		e := &Engine{Config: cfg, SwarmPeers: 4, Roles: &llm.Roles{Review: worker, Validate: llm.NewClientForTest(&hetPeerMock{modelName: overseer}, spec)}}
+		return e.swarmKey([]*llm.Client{worker})
+	}
+	if key("a") == key("b") {
+		t.Fatalf("two overseers share the key %q", key("a"))
+	}
+}
+
+type silentPeer struct {
+	llms.LLM
+	calls atomic.Int32
+}
+
+func (*silentPeer) Model() string { return "silent" }
+
+func (p *silentPeer) GenerateContent(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+	p.calls.Add(1)
+	return &llms.Response{ToolCalls: []llms.ToolCall{{ID: "s", Function: &llms.FunctionCall{Name: submitFindings, Arguments: `{"findings":[]}`}}}}, nil
+}
+
+func TestAResumedSwarmReviewsAgainWhenTheOverseerModelChanges(t *testing.T) {
+	// Mutation: drop swarmKey from the batch's cache key and the new overseer
+	// is never asked.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Roles.Review = llm.NewClientForTest(&silentPeer{}, e.Config.Models.Default)
+	e.RepoRoot = appRepo(t)
+	e.Deep, e.SwarmPeers = true, 1
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	var prior map[string]json.RawMessage
+	run := func(model string) int32 {
+		t.Helper()
+		overseer := &silentPeer{}
+		spec := config.ModelSpec{Provider: "p", Model: model}
+		e.Config.Models.Validate = &spec
+		e.Roles.Validate = llm.NewClientForTest(overseer, spec)
+		// Keep the policy hash fixed to exercise the batch key, not policy invalidation.
+		e.progress = &reviewProgress{policy: "fixed", prior: prior, current: map[string]json.RawMessage{}}
+		findings, err := e.analyzeBatchWith(context.Background(), e.Roles.Review, "review", "", batch, false)
+		if err != nil || len(findings) != 0 {
+			t.Fatalf("batch findings = %v, error = %v; want a clean review", findings, err)
+		}
+		prior = e.progress.current
+		return overseer.calls.Load()
+	}
+	if calls := run("a"); calls != 1 {
+		t.Fatalf("first overseer made %d calls, want one", calls)
+	}
+	if calls := run("a"); calls != 0 {
+		t.Fatalf("same overseer made %d calls, want cache hit", calls)
+	}
+	if calls := run("b"); calls != 1 {
+		t.Fatalf("new overseer made %d calls, want cache miss", calls)
 	}
 }

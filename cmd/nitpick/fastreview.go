@@ -12,6 +12,10 @@ import (
 // fastReviewFindings bounds output without dropping changed files.
 const fastReviewFindings = 10
 
+// fastReviewConfidenceFloor withholds low-confidence findings before FastLimit
+// is applied; see docs/findings.md.
+const fastReviewConfidenceFloor = 0.70
+
 // fastReviewBatchFiles bounds how many diffs ride in a single request. It
 // bounds request size, not how many files are reviewed.
 const fastReviewBatchFiles = 4
@@ -25,9 +29,10 @@ const fastReviewFallbackModel = "deepseek/deepseek-v4.1-flash"
 // an approval path: the receipt names the stages the fast pass omitted and the
 // highest-ranked findings it withheld.
 func runFastReview(ctx context.Context, args []string) error {
-	return reviewWithScope(ctx, "fast-review", args, applyFastReviewScope, func(engine *review.Engine) {
+	return scopedReview(ctx, "fast-review", args, applyFastReviewScope, func(engine *review.Engine) {
 		engine.FastReview = true
 		engine.FastLimit = fastReviewFindings
+		engine.FastConfidenceFloor = fastReviewConfidenceFloor
 		engine.SkipTriage = true
 		engine.Resume = false
 		engine.AssessPractices = nil
@@ -53,6 +58,7 @@ func applyFastReviewScope(cfg *config.Config) {
 	cfg.Review.RelatedContext = false
 	cfg.Review.RelatedContextCallers = false
 	cfg.Review.Knowledge = false
+	cfg.Review.Learnings = config.Learnings{}
 	cfg.Review.Standards = false
 	cfg.Validation.Enabled = false
 	cfg.Review.Critique = nil
@@ -79,9 +85,12 @@ func applyFastReviewScope(cfg *config.Config) {
 	// wide enough that a model that ignores the off switch can think and still
 	// answer: at 4096, deepseek-flash-latest spent every token on reasoning
 	// and returned an empty answer.
-	cfg.Models.Default.MaxTokens = fastReviewMaxTokens
-	cfg.Models.Default.Reasoning = config.ReasoningOff
-	cfg.Models.Default.StructuredOutput = config.StructuredText
+	boundFastReviewModel(&cfg.Models.Default)
+	if fallback := cfg.Models.Default.Fallback; fallback != nil {
+		bounded := *fallback
+		boundFastReviewModel(&bounded)
+		cfg.Models.Default.Fallback = &bounded
+	}
 	cfg.Models.Routes = nil
 	cfg.Models.Ensemble = nil
 	cfg.Review.Concurrency = fastReviewConcurrency(cfg.Models.Default.Provider)
@@ -89,6 +98,12 @@ func applyFastReviewScope(cfg *config.Config) {
 	// reasoning so each request returns quickly.
 	reviewModel := cfg.Models.Default
 	cfg.Models.Review = &reviewModel
+}
+
+func boundFastReviewModel(model *config.ModelSpec) {
+	model.MaxTokens = fastReviewMaxTokens
+	model.Reasoning = config.ReasoningOff
+	model.StructuredOutput = config.StructuredText
 }
 
 // fastReviewMaxTokens is the answer cap a fast review sets on its model.

@@ -9,11 +9,12 @@ produced by an instrument with known bugs, listed under
 
 ## Current benchmark summary (2026-12-23)
 
-All four diff-review modes and `mira 0.11.1` were evaluated on the strictly blind
-10-PR **Blind Holdout #3** cohort (`36` unread golden comments across
+All four diff-review modes and `mira 0.11.1` were evaluated on the 10-PR
+**Holdout #3** cohort (`36` golden comments across
 `cal.com`, `discourse-graphite`, `grafana`, `keycloak`, and `sentry`) over 3
 passes each with `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (`0` judge
-errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted):
+errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted). It was first
+published as blind and is not: see the correction in its dated section.
 
 | Mode / Tool | Model(s) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Time | Mean Cost / PR |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -25,7 +26,7 @@ errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted):
 | `nitpick swarm-review` *(homogeneous)* | `deepseek-v4.1-flash-1214` ×4 | 35.1% *(37.2 / 33.3)* | 33.6% *(34.0 / 33.3)* | 148.4 s / — | $0.062 |
 | `nitpick fast-review` *(diff-only)* | `deepseek-v4.1-flash-1214` (`off`) | 20.0% *(25.0 / 16.7)* | 20.3% *(26.1 / 16.7)* | **3.3 s / 3.4 s** | **$0.0015** |
 
-Across all 30 Martian PRs (`Dev 10` + `Holdout #2` + `Blind Holdout #3`, `97`
+Across all 30 Martian PRs (`Dev 10` + `Holdout #2` + `Holdout #3`, `97`
 golden comments), `nitpick deep-review` leads `mira 0.11.1` on both judges
 (`52.1%` vs `47.1%` Terra, `51.0%` vs `45.1%` Sol). See the dated sections at
 the bottom of this file for the full 17-arm OpenRouter swarm sweep, per-slice
@@ -4558,7 +4559,9 @@ Testing that trace finding off `3c3251c` (parallel critique chunks + `10 / 6 / 5
 
 Reading: `forced-off` eliminated all `19` forced-submission `finish=length` stalls across 20 PRs (`0` forced-submission stalls; the only `2` remaining `finish=length` warnings came from normal critique loop turns on `keycloak#37429`), cut 20-PR median latency by **`25%`** (`200.6 s` → `151.1 s`, mean `205.1 s` → `180.0 s`), raised 20-PR recall by `+8.2` to `+9.8` points (`63.9%`, `39/61` golden bugs), and pushed `nitpick deep-review` ahead of both `remed-low` and frozen `mira 0.11.1` across all 20 PRs on **both** judges (**`55.2%`** vs `52.5%` Terra, **`53.2%`** vs `49.6%` Sol). `forced-cap4k` clipped `22` forced calls on Dev 10 and regressed F1 (`52.2% / 50.7%`). On Blind Holdout #2 alone, `forced-off` matched `remed-low` recall (`50.0%`) while emitting `+4` extra posted findings (`31` → `35` from `+30%` more agent drafts, even with a stricter `18.6%` critique pass rate vs `21.4%`), trading `-0.8` Terra / `-3.5` Sol on H2 for `+6.8` Terra / `+2.2` Sol on Dev 10.
 
-### Strictly Blind Holdout #3: `deep-review` and `swarm-review` vs. `mira 0.11.1` (2026-12-22)
+### Holdout #3: `deep-review` and `swarm-review` vs. `mira 0.11.1` (2026-12-22)
+
+**Correction (2026-12-24): this cohort was not blind.** Its ten pull requests are the ten of "Unseen Holdout #1" in the five-iteration `deep-review` section above. They were judged for `nitpick deep-review` on 2026-12-17, and `deep_sweep.md` was broadened in response to that result. The scores below stand as measured; what does not stand is reading them as performance on unseen pull requests, for `deep-review` above all and for every mode compared with `mira 0.11.1` here. The sections below keep their original wording, "blind" included. The overlap was found by comparing the pull request URLs of the two judged files.
 
 After inspecting Holdout #2 traces to diagnose the `grafana#90045` cross-location `duplicate_of` drop (fixed in `#639`, `12842b2`), Holdout #2 became an unblinded diagnostic slice. To validate `12842b2` (bounded `low`-reasoning sweep, parallel critique chunks, `forced-off` submissions, and cross-location `duplicate_of` site preservation) without lookahead, we assembled a fresh, strictly blind 10-PR cohort (**Blind Holdout #3**, `36` unread golden comments, 2 unseen PRs per repository: `discourse#3/#4`, `calcom#10967/#22345`, `grafana#76186/#107534`, `keycloak#36880/#36882`, `sentry#77754/#80528`). Every tool ran `10/10` on `deepseek/deepseek-v4.1-flash-1214` (OpenRouter) and was judged over 3 passes each by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (`0` judge errors; Mira's `keycloak#36880` stdout warning line preceding its JSON object was stripped so Mira was scored `10/10`).
 
@@ -4612,7 +4615,7 @@ Measured on `calcom/cal.com#10600` (`5` golden) and `grafana/grafana#103633` (`3
 
 `xiaomi/mimo-v2.6-flash` timed out at `900 s` on `grafana#103633` across all three Part 1 arms that included it (`mimo26f-swarm4`, Part 1 `budget-het4`, Part 1 `budget-het4-x-sonnet56`) and was replaced by `thinkingmachines/inkling-2-small` (`30.8 s` mean). Zero `plan` messages were posted across all completed runs.
 
-### Strictly Blind Holdout #3 validation (`10` unseen PRs, `36` unread golden comments)
+### Holdout #3 validation (`10` PRs, `36` golden comments; not blind, see the 2026-12-24 correction above)
 
 Five Swarm v2 tiers ran `50/50` (`0` degraded peers) on Blind Holdout #3 (golden comments kept strictly unread) and were 3-pass judged by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`:
 
@@ -4630,3 +4633,57 @@ Five Swarm v2 tiers ran `50/50` (`0` degraded peers) on Blind Holdout #3 (golden
 **Reverted ablation (`minCorrob=3`, Swarm v2.1):** Raising the `deepEditorialKeeps` corroboration threshold from `2` to `3` for `3+` peer swarms improved Dev 10 (`swarm-v21-budget-x-helium`: `62.3%` Terra / `61.3%` Sol at `142.9 s`, `73.1% / 70.4%` P; `swarm-v21-ds41`: `56.8%` / `57.5%`, `60.0%` R), but regressed all three arms on Blind Holdout #3 (`budget-x-helium` `46.4% → 39.7%`, `ds41` `34.4% → 28.9%`, `frontier-x-helium` `32.0% → 30.2%`) by dropping `1.2` to `3.0` true positives per arm. The `minCorrob=3` change was reverted.
 
 Reading: Swarm v2 activated the board (`0` `plan` messages, `20` to `42` claims and `9` to `45` verifications per 10-PR run vs `1` claim / `2` verifications in v1) and proved that **four-family budget diversity paired with a strict `google/gemini-helium` overseer (`swarm-v2-budget-x-helium`) beats `nitpick deep-review` on both Blind Holdout #3 judges (`45.9% / 46.9%` vs `45.2% / 46.2%`) at matching latency (`120.0 s` vs `119.0 s`) and `$0.255/PR`**, while four-family budget diversity alone (`$0.061/PR`) beats homogeneous `ds41` by `+5.9` F1. The negative results are equally instructive: homogeneous `swarm-v2-ds41` (`34.4%`) trailed `swarm v1` (`40.0%`) on Blind H3 because active peer-to-peer verification let more low-impact warnings clear `corrob >= 2`, and four frontier workers (`$1.505/PR`) over-reported warnings (`20` Warnings / `37` total posted vs `6` Warnings / `24` posted in `budget-x-helium`), losing `14.4` F1 to the `6×` cheaper budget ensemble.
+
+## Review-mode hardening and a rejected swarm change (2026-12-24)
+
+An audit of all four modes fixed defects that lost, moved or misreported findings. Each mode was then run against `main` (`1491258`) on 20 Martian PRs (`76` golden) that no earlier nitpick result file on the development machine contained. Decision rules were written before scoring: a change regresses if its F1 point estimate falls below `-1.5` on either judge, and improves only if both judges' 95% intervals exclude zero. Judges were `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, three passes each; intervals are 10,000-resample paired bootstraps over PRs.
+
+| Mode (`deepseek-v4.1-flash-1214`) | Runs per version | Terra F1, main → fixed | Sol F1, main → fixed | Mean time |
+| --- | ---: | ---: | ---: | ---: |
+| `review` | 40 | 55.9 → 55.7 (`-0.2`, -5.5 to +4.7) | 54.9 → 56.4 (`+1.5`, -2.6 to +5.4) | 39.4 s → 36.6 s |
+| `deep-review` | 40 | 59.1 → 60.9 (`+1.8`, -3.6 to +7.4) | 58.1 → 59.8 (`+1.7`, -3.7 to +7.1) | 140.7 s → 143.8 s |
+| `fast-review` | 60 | 47.0 → 47.5 (`+0.5`, -3.4 to +4.4) | 47.0 → 47.4 (`+0.4`, -3.4 to +4.2) | 4.3 s → 4.4 s |
+
+None crossed the preset limit and none is shown to improve; the intervals still allow a loss of `2.6` to `5.5` points. The fixed version was `668379f`; later commits changed verification (off by default), fallback reporting and swarm code, and were not benchmarked in these modes.
+
+**Rejected for swarm.** Two changes were tried on the four-family budget ensemble: counting a peer's `verify` or `refute` only after it had read the claimed file (with credit limited to the nearest finding), and giving each production file two close readers instead of one. On Dev 10 the pooled gain was `+1.5` Terra and `+2.3` Sol with intervals of about eight points either side. On the unused PRs they scored `+0.3` Terra (-6.1 to +5.7) and `-2.5` Sol (-10.5 to +4.2), past the limit set beforehand, so both were removed. The read rule rejected only `7` of `92` verdicts. The two changes were measured together, and that version also held the swarm bug fixes that were kept, so the result cannot be pinned on the removed changes and does not clear the kept fixes.
+
+Limits: the swarm run stopped at its spend cap with `31` matched pairs over `19` PRs, one configuration, no overseer arm. The swarm bug fixes that were kept (one board per batch, no minimum gap between posts, corroboration surviving a resume, every submit call of a turn kept) were not measured without the two rejected changes in that run; the pilot below measures them.
+
+### Pilot: the kept swarm fixes on an unused corpus (2026-12-24)
+
+`main` (`1491258`) and the kept fixes (`1bebd02`) each reviewed 45 PRs of [Qodo/PR-Review-Bench](https://huggingface.co/datasets/Qodo/PR-Review-Bench) (`a73957c`) once, with the four-family budget ensemble and the `google/gemini-helium` overseer. Nitpick had not been run on that corpus before. Only its functional bugs count (`143` in these PRs); a comment that matches one of its rule violations and no bug counts neither way.
+
+| Judge (one pass) | main F1 (P / R) | Kept fixes F1 (P / R) | Change, 95% interval |
+| --- | ---: | ---: | ---: |
+| `openai/gpt-6.1-terra` | 65.9 (79 / 57) | 65.3 (76 / 57) | `-0.5`, -5.0 to +3.6 |
+| `openai/gpt-6.2-sol` | 65.9 (79 / 57) | 66.7 (77 / 59) | `+0.8`, -2.6 to +4.3 |
+
+By the rules written beforehand this is neither an improvement nor a regression: the fixes are kept because they correct faults, and swarm scoring is not shown to have moved. Mean time was `98.8 s` against `103.3 s`.
+
+Limits: the bugs were injected into merged PRs by a vendor, so they are not natural defects. The run was planned for up to 100 PRs in a preset random order and stopped at 45 when the key ran low, before anything was scored. One run per version. These reviews cost about `$0.53` each, twice the `$0.255` measured on Martian PRs, with `64%` of it going to the overseer. Review spend was `$48.50`, past the `$36` stop, which an accounting mistake let through.
+
+## Swarm ablations and `fast-review` confidence floor (2026-12-24)
+
+Three follow-up experiments tested isolated levers exposed by the runs above, each with pre-registered decision rules and paired shuffled execution.
+
+**Rejected: per-file sweep alongside swarm peers (`2cbdd2d`).** Running `deep-review`'s per-file sweep shards on `deepseek/deepseek-v4.1-flash-1214` after the swarm peers finished was measured against `main` (`1491258`) on the `54` remaining Qodo PRs (four-family budget ensemble + `google/gemini-helium` overseer, one pass each of Terra and Sol, `$49.55` review spend). Recall rose (`TP 91 → 98` Terra), while uncorroborated solo sweep drafts nearly doubled false positives (`FP 28 → 47` Terra, `26 → 46` Sol), moving Terra F1 from `64.8` to `63.8` (`-0.9`, 95% `-6.3` to `+4.5`) and Sol F1 from `66.2` to `64.1` (`-2.1`, 95% `-6.9` to `+2.7`, past the `-1.5` regression bar). On PRs with `11+` files—the slice sweep was meant to rescue—it added `1` TP and `13` FP (`-5.8` Terra F1). Rejected.
+
+**Rejected: disabling the swarm board overseer (`v3.26.1` vs `critiqueonly` vs `deephelium`).** Because the `google/gemini-helium` board overseer accounted for `63.6%` of Qodo pilot spend (`$0.338/PR`), we tested disabling the board overseer while keeping `google/gemini-helium` on `deepCritique`, alongside `deep-review` (`deepseek-v4.1-flash-1214`) paired with `google/gemini-helium` critique. All three ran shuffled on the `20` Martian `confirm` PRs (`76` golden comments, 3-pass Terra and Sol, `0` judge errors, `$13.15` total review spend):
+
+| Arm (`20` Martian `confirm` PRs, `76` golden) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Time | Mean / Med Cost |
+| --- | ---: | ---: | ---: | ---: |
+| **`swarm-review` (`overseer` + `helium` critique)** | **63.9%** *(60.6 / **67.5**)* | **62.9%** *(58.5 / **68.0**)* | **113.9 s / 102.0 s** | $0.347 / $0.263 |
+| `swarm-review` (`critiqueonly`, no board overseer) | 59.6% *(60.0 / 59.2)* | 61.9% *(62.5 / 61.4)* | 143.6 s / 112.2 s | **$0.137 / $0.116** |
+| `deep-review` (`ds41` + `helium` critique) | 61.6% *(59.0 / 64.5)* | 59.2% *(54.6 / 64.5)* | 143.5 s / 123.0 s | $0.155 / $0.134 |
+
+Removing the board overseer cut cost by `60.6%` (`$0.347 → $0.137/PR`), but dropped recall by `8.3` points on Terra (`-4.3` F1, 95% `-10.9` to `+2.5`, past the `-1.5` bar) and `6.6` points on Sol (`-0.9` F1, 95% `-8.5` to `+6.8`), and added `30 s` to mean wall-clock time (`113.9 s → 143.6 s`). The active overseer stays enabled. Pairing `deep-review` with `gemini-helium` critique (`$0.155/PR`) trailed `swarm-review` (`-2.3` Terra / `-3.7` Sol, intervals include zero) and matched single-model `deep-review` (`60.9 / 59.8` on this slice at `$0.051/PR`).
+
+**Shipped: `fast-review` `0.70` confidence floor.** Pooled over `120` Martian `confirm` runs, `fast-review` findings below `0.70` confidence were `19.4%` precise on Terra (`7` TP, `29` FP) and `20.5%` on Sol (`8` TP, `31` FP), below the `~23.5%` F1 breakeven. Validated held-out on `26` other Martian PRs (`2` reps × `3` passes Terra and Sol, `0` judge errors, `$0.12` review spend, `deepseek-v4.1-flash-1214`):
+
+| Judge (`26` held-out PRs, `2` reps × `3` passes) | Baseline F1 (P / R) | `0.70` floor F1 (P / R) | Δ F1 (95% CI) | Δ Precision (95% CI) |
+| --- | ---: | ---: | ---: | ---: |
+| `openai/gpt-6.1-terra` | 22.7 *(26.6 / 19.7)* | **24.9** *(**35.5** / 19.2)* | `+2.2` (-5.2 to +8.6) | **`+8.8`** (**+1.6 to +16.0**) |
+| `openai/gpt-6.2-sol` | 25.1 *(29.6 / 21.8)* | **25.7** *(**36.1** / 19.9)* | `+0.5` (-6.3 to +6.6) | `+6.5` (-0.6 to +13.9) |
+
+False positives dropped `36%` on Terra (`47.3 → 30.3`) and `32%` on Sol (`45.2 → 30.7`) at `4.88 s` mean latency (`vs 5.16 s`) and `$0.0012/PR`, with Terra's precision interval strictly above zero. Both F1 intervals still include zero, so the claim is reduced noise and higher precision rather than a proven F1 jump. Findings withheld by the floor are disclosed in `withheld` before the ten-finding cap is applied.
