@@ -260,15 +260,21 @@ type deepOutcome struct {
 	// fatal ends the batch without attempting a diff-only fallback when every
 	// agent failed for a non-recoverable reason such as budget exhaustion.
 	fatal error
+
+	// board carries a completed swarm batch's coordination board so the caller
+	// registers and caches it only when the attempt is adopted.
+	board *swarmBoard
 }
 
 // deepNotes collects what went wrong in one deep review, so the report names it.
 // Silence from a security agent that never answered is not silence from one
 // that found nothing, and the two must not read alike.
 type deepNotes struct {
-	mu       sync.Mutex
-	failures map[string]string
-	fellBack map[string]bool
+	mu               sync.Mutex
+	failures         map[string]string
+	fellBack         map[string]bool
+	batchesRecorded  int
+	maxAgentsSucceed int
 }
 
 func newDeepNotes() *deepNotes {
@@ -303,6 +309,40 @@ func (n *deepNotes) add(attempt *deepNotes) {
 		}
 	}
 	maps.Copy(n.fellBack, attempt.fellBack)
+	n.batchesRecorded += attempt.batchesRecorded
+	if attempt.maxAgentsSucceed > n.maxAgentsSucceed {
+		n.maxAgentsSucceed = attempt.maxAgentsSucceed
+	}
+}
+
+// recordBatchAgents records how many deep agents completed for one batch so
+// multi-agent corroboration thresholds reflect actual execution rather than
+// config alone.
+func (n *deepNotes) recordBatchAgents(completed int) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.batchesRecorded++
+	if completed > n.maxAgentsSucceed {
+		n.maxAgentsSucceed = completed
+	}
+}
+
+// actualMultiAgent reports whether recorded batches ran multiple agents. ok is
+// false when no batch has been recorded (for example in direct unit tests of
+// selection).
+func (n *deepNotes) actualMultiAgent() (multi, ok bool) {
+	if n == nil {
+		return false, false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.batchesRecorded == 0 {
+		return false, false
+	}
+	return n.maxAgentsSucceed > 1, true
 }
 
 // agentFailed records that an agent did not finish a batch. The first reason
@@ -445,7 +485,11 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 
 	results := make([]Result, len(jobs))
 	errs := make([]error, len(jobs))
-	sem := make(chan struct{}, deepMaxConcurrency)
+	workers := deepMaxConcurrency
+	if e.Config != nil && e.Config.Review.Concurrency > 0 && e.Config.Review.Concurrency < workers {
+		workers = e.Config.Review.Concurrency
+	}
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	runJob := func(i int, job deepJob) {
 		defer wg.Done()
@@ -514,6 +558,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		e.notes(ctx).ranWithoutTools("every agent failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
+	e.notes(ctx).recordBatchAgents(finished)
 	return merged, deepOutcome{reviewed: true, degraded: degraded}
 }
 
@@ -860,7 +905,6 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			}
 			break
 		}
-		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
 		submitted, filed, parseErr := submittedFindings(resp.ToolCalls)
 		if filed {
 			if parseErr != nil {
@@ -868,6 +912,12 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			}
 			return finish(submitted)
 		}
+		if resp.FinishReason == llms.FinishReasonLength && hasSubmitFindingsCall(resp.ToolCalls) {
+			e.log().Warn("an agent's submission was cut off at the output cap; forcing reasoning-off submission",
+				"agent", name, "turns", run.turns)
+			break
+		}
+		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
 		answers := lookupTurn(ctx, tools, resp.ToolCalls, len(resp.ToolCalls))
 		for i, call := range resp.ToolCalls {
 			fn, args, raw := "", map[string]any{}, ""
@@ -927,7 +977,26 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 // the client's own retry layer does and a bare SDK call does not: when the model
 // takes no temperature, the call is sent again without it. The client remembers
 // the refusal, so later calls leave the temperature out from the start.
+type deepCallSemKey struct{}
+
+// withDeepCallSem bounds concurrent LLM calls made through generateDeep under
+// ctx so peers interleaving over a shared board still obey review.concurrency.
+func withDeepCallSem(ctx context.Context, sem chan struct{}) context.Context {
+	if sem == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, deepCallSemKey{}, sem)
+}
+
 func (e *Engine) generateDeep(ctx context.Context, client *llm.Client, msgs []llms.Message, opts []llms.CallOption, timeout time.Duration) (*llms.Response, error) {
+	if sem, ok := ctx.Value(deepCallSemKey{}).(chan struct{}); ok && sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if client.OmitsTemperature() {
 		opts = llm.WithoutTemperature(opts)
 	}
@@ -962,18 +1031,38 @@ type forcedRung struct {
 	low, off bool
 }
 
-// forcedSubmissionLadder builds the reasoning-off call for a forced
+// hasSubmitFindingsCall reports whether any tool call in calls targets
+// submit_findings.
+func hasSubmitFindingsCall(calls []llms.ToolCall) bool {
+	for _, call := range calls {
+		if call.Function != nil && call.Function.Name == submitFindings {
+			return true
+		}
+	}
+	return false
+}
+
+// forcedSubmissionLadder builds the reasoning-off calls for a forced
 // submit_findings turn. Investigation turns already ran with reasoning enabled,
-// so emitting findings without reasoning avoids length-limit stalls.
+// so emitting findings without reasoning avoids length-limit stalls. When
+// maxTokens is unset, a second rung at deepTurnMaxTokens backs up the initial
+// compact cap so large submissions that truncate at 8,192 tokens can still file.
 func forcedSubmissionLadder(client *llm.Client, temperature float64, offered, submit llms.CallOption, maxTokens int) []forcedRung {
 	offCap := compactForcedOffMaxTokens
 	if maxTokens > 0 {
 		offCap = maxTokens
 	}
-	return []forcedRung{{
+	rungs := []forcedRung{{
 		opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(offCap)),
 		off:  true,
 	}}
+	if maxTokens == 0 && offCap < deepTurnMaxTokens {
+		rungs = append(rungs, forcedRung{
+			opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(deepTurnMaxTokens)),
+			off:  true,
+		})
+	}
+	return rungs
 }
 
 // forceSubmission makes the model call submit_findings over the transcript. A
@@ -990,8 +1079,18 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 	last := errors.New("the forced submission never made a tool call")
 	nudged := false
 	retriedEmpty := false
+	lastStep := -1
 	for step := 0; step < len(ladder); {
 		rung := ladder[step]
+		if step != lastStep {
+			lastStep = step
+			if rung.low {
+				run.reasoningLow++
+			}
+			if rung.off {
+				run.reasoningOff++
+			}
+		}
 		reqMsgs := convo
 		if rung.off {
 			reqMsgs = stripMessageReasoning(convo)
@@ -1018,14 +1117,6 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 		case resp.FinishReason == llms.FinishReasonLength:
 			last = errors.New("the forced submission ran out of output budget")
 			step++
-			if step < len(ladder) {
-				if ladder[step].low {
-					run.reasoningLow++
-				}
-				if ladder[step].off {
-					run.reasoningOff++
-				}
-			}
 		case strings.EqualFold(string(resp.FinishReason), "error") || (len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) == ""):
 			// An upstream stream abort (e.g. OpenRouter finish_reason="error"
 			// with 0 bytes) is not prose. Step down the ladder to strip
@@ -1034,12 +1125,6 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 			switch {
 			case step+1 < len(ladder):
 				step++
-				if ladder[step].low {
-					run.reasoningLow++
-				}
-				if ladder[step].off {
-					run.reasoningOff++
-				}
 			case !retriedEmpty:
 				retriedEmpty = true
 			default:

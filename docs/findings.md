@@ -4743,3 +4743,35 @@ Paired bootstrap 95% intervals (`26` PRs) reversed the small-screen impression o
 - `fast-ds41` achieved the highest precision of all arms (`75.8%` overall, `87.5%` [`7` TP / `1` FP] on large PRs) in `3.7 s` at `$0.001/PR`. `fastReviewFallbackModel` in `cmd/nitpick/fastreview.go` is updated from `deepseek/deepseek-v4.1-flash` to `deepseek/deepseek-v4.1-flash-1214`.
 
 Limits: Qodo Cohort B bugs are vendor-injected rather than natural defects, judged with one pass per judge, and Cohort B was previously scored for `swarm-x-helium` in the blind recheck ablation above (though its golden comments were not read when selecting these recipes).
+
+### `deep-review` audit fixes on Cohort B (2026-12-25)
+
+A full-pipeline audit of `deep-review` surfaced seven code-verified defects (and two edge cases), each fixed and pinned with a Rule 9 guard test in `internal/review/deep_fable_fixes_test.go`: `-full` and `review.incremental: false` bypassed by `engine.Resume` in `engine.go`, `deepReviewBatch` ignoring `review.concurrency`, single-rung `8,192`-token forced submission failing on length cutoffs, cross-chunk consolidation re-running the full stochastic critique gate on already-accepted survivors, `repoTools.read` masking transient provider lookup errors as `"no such file"`, heuristic duplicate merges omitting `appendDuplicateSite` on distant/cross-file sites, `isDeepMultiAgent` reading config instead of completed agent counts, `capLowPriority` running without re-sorting after in-place grade promotion, and 0-based `duplicate_of: 0` sentinel handling in `normalizeModelGrades`.
+
+Paired shuffled verification against `main` (`b3b0832`) on all `27` Qodo Cohort B PRs (`80` functional bugs, `deepseek/deepseek-v4.1-flash-1214`, `reasoning: low`, `54/54` completed, `0` timeouts, one pass each of Terra and Sol, `2,000`-resample paired bootstrap, `$1.31` judge spend):
+
+| Slice (`27` Qodo Cohort B PRs) | Arm | Terra F1 (P / R, TP/FP) | Sol F1 (P / R, TP/FP) | Mean / Med Time | Mean Cost / PR |
+| --- | --- | ---: | ---: | ---: | ---: |
+| All `27` PRs (`80` bugs) | `main` | 56.0 *(60.0 / 52.5, 42/28)* | 55.4 *(60.3 / 51.2, 41/27)* | 100.2 s / 92.2 s | $0.045 |
+| All `27` PRs (`80` bugs) | **`fixed`** | **58.7** *(62.9 / 55.0, 44/26)* | **59.6** *(63.4 / 56.2, 45/26)* | **96.5 s / 84.5 s** | **$0.044** |
+| Small PRs (`≤10` files, `17` PRs / `50` bugs) | `main` → `fixed` | 64.3 → **67.4** *(27 → 30 TP)* | 64.3 → **68.9** *(27 → 31 TP)* | 91.0 s → 84.6 s | $0.041 → $0.040 |
+| Large PRs (`>10` files, `10` PRs / `30` bugs) | `main` → `fixed` | 45.5 → **45.9** *(21 → 17 FP)* | 43.8 → **45.9** *(20 → 17 FP)* | 115.7 s → 116.7 s | $0.051 → $0.052 |
+
+Paired deltas on all `27` PRs: Terra `+2.7` F1 (`-4.0` to `+9.4`), `+2.9` P, `+2.5` R; Sol `+4.2` F1 (`-2.0` to `+10.2`), `+3.1` P, `+5.0` R. Both F1 intervals include zero, so this clears the no-regression bar rather than establishing a standalone F1 win; the fixes are kept because each corrects a verified fault. Limits: one pass per judge on vendor-injected bugs, and local Cohort B checkouts do not exercise remote `read_file` outages or `-full` incremental narrowing.
+
+### `swarm-review`, `fast-review`, `review`, and governance audit fixes on Cohort B (2026-12-25)
+
+Follow-up audits across the remaining review modes surfaced code-verified defects in `swarm-review` (unbounded peer fan-out ignoring `review.concurrency`, `isDeepMultiAgent` ignoring actual completed peer count, retracted overseer/worker stances retaining `verify` credit, missing board digest persistence on resume, stale peer cursor/post limits on retry, explicit `temperature: 0` overwritten to `0.2`, board bytes charged to the repo lookup cap, `read_board(since)` cursor skip, same-turn `post_message` dropped on `submit_findings`, and corroboration missing claim author/`EndLine`), `fast-review` & `review` core (unconstrained fast-review verification overwrite, missing PR already-reported deduplication, `models.review` overwritten by fallback, `fastReviewScoped` not unwrapping `UnresolvedModelError`, triage `moveAnchor` dropping valid anchors off the diff, `filterAnchors` snap leaving stale `EndLine`, unofficial `RequireNotary` skipping practices/usage, CLI rendering with pre-policy config, ensemble fan-out bypassing `review.concurrency`, unknown triage severity downgrading to `info` / clobbering analyzer `RawSeverity`, and `boundedGeneration` ignoring `noReasoning` on split children), and downstream governance stages (`validate.go` dropping `PartialView` on same-level `severity` verdicts, `checkRounds` treating PRs without `PriorReviewer` as local, `Settled` ignoring unknown finding severities, `approveCompletenessGates` passing non-empty `Unresolved`, same-turn `submit_verdict` with unread lookups, multiline rationale flattening in `verify`/`jev`, and `wholeFile` transient read error masking). Each is pinned with Rule 9 tests in `swarm_fable_fixes_test.go`, `review_fast_fable_fixes_test.go`, `stages_fable_fixes_test.go`, and `cmd/nitpick/fastreview_test.go`.
+
+Cohort B no-regression checks against `main` (`b3b0832` baselines, one pass each of `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `$1.15` total judge spend):
+
+| Mode & Slice | Arm | Terra F1 (P / R, TP/FP) | Sol F1 (P / R, TP/FP) | Mean / Med Time | Mean Cost / PR |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `swarm-review` (`swarm-x-helium`, `10` large PRs `>10` files, `30` bugs) | `main` | 45.9 *(45.2 / 46.7, 14/17)* | 49.2 *(48.4 / 50.0, 15/16)* | 107.5 s / 89.7 s | $0.436 |
+| `swarm-review` (`swarm-x-helium`, `10` large PRs `>10` files, `30` bugs) | **`fixed`** | **51.7** *(53.6 / 50.0, 15/13)* | **51.7** *(53.6 / 50.0, 15/13)* | 111.0 s / 95.1 s | $0.479 |
+| `fast-review` (`deepseek-v4.1-flash-1214`, `27` PRs, `80` bugs) | `main` | 43.9 *(73.5 / 31.2, 25/9)* | 43.9 *(73.5 / 31.2, 25/9)* | 3.6 s / 2.8 s | $0.001 |
+| `fast-review` (`deepseek-v4.1-flash-1214`, `27` PRs, `80` bugs) | **`fixed`** | **46.0** *(78.8 / 32.5, 26/7)* | **47.4** *(79.4 / 33.8, 27/7)* | **3.1 s** / 3.0 s | $0.001 |
+| `review` (`deepseek-v4.1-flash-1214`, `27` PRs, `80` bugs) | `main` | 56.2 *(62.1 / 51.2, 41/25)* | 57.1 *(62.7 / 52.5, 42/25)* | 31.3 s / 31.3 s | $0.026 |
+| `review` (`deepseek-v4.1-flash-1214`, `27` PRs, `80` bugs) | **`fixed`** | **58.2** *(67.2 / 51.2, 41/20)* | **60.6** *(69.4 / 53.8, 43/19)* | 31.2 s / **25.9 s** | **$0.023** |
+
+All three modes improved on both judges (with precision rising `+5.1` to `+8.4` points across all three), clearing no-regression cleanly. Limits: baselines came from the earlier Cohort B runs on the same commit rather than same-hour interleaved pairs, the swarm slice is `10` large PRs (`30` bugs), and single-shot local checks do not exercise remote PR deduplication, resume rehydration, or approval/round governance paths (covered by unit tests).

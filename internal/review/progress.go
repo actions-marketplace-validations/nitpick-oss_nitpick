@@ -53,7 +53,7 @@ type progressRecord struct {
 
 func (e *Engine) startProgress(pr *vcs.PullRequest, prior *vcs.PriorReview) {
 	e.progress = nil
-	if e.Resume && !e.Config.Review.Incremental {
+	if e.Resume && !e.Config.Review.Incremental && !e.Full {
 		e.log().Warn("resume disabled: set review.incremental=true to reuse prior model results; reviewing the whole change")
 	}
 	if !e.Resume || !e.Config.Review.Incremental || pr.HeadSHA == "" {
@@ -123,6 +123,13 @@ func (p *reviewProgress) load(key string) ([]Finding, bool) {
 type storedFinding struct {
 	Finding
 	Agents []string `json:"deep_agents,omitempty"`
+}
+
+// storedSwarmBoard persists a completed swarm batch's messages so a resumed
+// run rehydrates the same board evidence digest for critique.
+type storedSwarmBoard struct {
+	Label    string         `json:"label"`
+	Messages []swarmMessage `json:"messages"`
 }
 
 type storedGeneration struct {
